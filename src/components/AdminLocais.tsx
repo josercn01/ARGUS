@@ -96,6 +96,7 @@ export const AdminLocais: React.FC = () => {
   const [historico, setHistorico] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [importing, setImporting] = useState<boolean>(false);
+  const [deletingAll, setDeletingAll] = useState<boolean>(false);
   const [search, setSearch] = useState<string>('');
   const [filterAlerta, setFilterAlerta] = useState<boolean>(false);
 
@@ -217,6 +218,58 @@ export const AdminLocais: React.FC = () => {
       if (!error) await loadHistorico();
     } catch (err) {
       console.error('Erro crítico ao registrar histórico:', err);
+    }
+  };
+
+  const handleDeleteAllBase = async () => {
+    const totalAtual = data.length;
+    if (totalAtual === 0) {
+      alert('A base de administradores já está vazia.');
+      return;
+    }
+
+    const confirmou = window.confirm(
+      `ATENÇÃO: Isso vai apagar TODOS os ${totalAtual} registros da base de administradores locais. Deseja continuar?`
+    );
+    if (!confirmou) return;
+
+    const digitado = window.prompt('Para confirmar a exclusão total da base, digite EXCLUIR:');
+    if (digitado !== 'EXCLUIR') {
+      alert('Exclusão cancelada.');
+      return;
+    }
+
+    setDeletingAll(true);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const nomeUsuario =
+        user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+      const emailUsuario = user?.email || '';
+
+      const { error } = await supabase
+        .from('administradores_locais')
+        .delete()
+        .neq('endereco_logico', '');
+      if (error) throw error;
+
+      await registrarHistorico(
+        'BASE_COMPLETA',
+        `${totalAtual} estações`,
+        '(Base apagada)',
+        'LIMPEZA TOTAL',
+        nomeUsuario,
+        emailUsuario
+      );
+
+      setData([]);
+      alert(`Base apagada com sucesso (${totalAtual} registros removidos). Agora você pode importar a base atualizada.`);
+      await loadData();
+    } catch (err: any) {
+      alert(`Erro ao apagar toda a base: ${err.message}`);
+    } finally {
+      setDeletingAll(false);
     }
   };
 
@@ -540,22 +593,21 @@ export const AdminLocais: React.FC = () => {
     reader.readAsArrayBuffer(file);
   };
 
-  // Exportação no novo modelo: mantém QTD ADMINS, DEPARTAMENTO, ALERTAS, MODIFICADO POR, ÚLTIMA ATUALIZAÇÃO + todos os campos da base atualizada
   const exportarBaseCompletaExcel = () => {
     if (data.length === 0) return alert('Sem dados para exportar.');
 
     const dataToExport = data.map((item) => ({
       'Estação de trabalho': item.endereco_logico,
       'QTD ADMINS': contarAdmins(item.administradores),
-      'Usuário': item.administradores,
+      Usuário: item.administradores,
       'TIPO DE LOGIN': item.tipo_login || '',
       'Grupo de Lotação (Fórmula Automática)': item.grupo_lotacao || item.setor || '',
-      'DEPARTAMENTO': item.departamento || '',
+      DEPARTAMENTO: item.departamento || '',
       'Vínculo Funcional (Fórmula Automática)': item.vinculo_funcional || '',
       'Cargo Original': item.cargo_original || '',
       'Localização da estação': item.localizacao_estacao || '',
       'Justificativa/observações': item.justificativa_obs || item.justificativa || '',
-      'ALERTAS': item.alerta || 'OK',
+      ALERTAS: item.alerta || 'OK',
       'MODIFICADO POR': item.modificado_por || '',
       'ÚLTIMA ATUALIZAÇÃO': item.updated_at
         ? new Date(item.updated_at).toLocaleString('pt-BR')
@@ -641,6 +693,15 @@ export const AdminLocais: React.FC = () => {
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
             Exportar Base (.xlsx)
+          </button>
+
+          <button
+            onClick={handleDeleteAllBase}
+            disabled={deletingAll || data.length === 0}
+            className="flex items-center gap-2 px-4 py-2 bg-rose-600/90 text-white rounded-lg hover:bg-rose-600 disabled:opacity-50 text-sm font-medium border border-rose-500/40"
+          >
+            <Trash2 className="w-4 h-4" />
+            {deletingAll ? 'Apagando...' : 'Apagar Toda Base'}
           </button>
 
           <button
@@ -1005,7 +1066,7 @@ export const AdminLocais: React.FC = () => {
                       {h.tipo_acao} • {h.administradores_antigos} → {h.administradores_novos}
                     </div>
                   </div>
-                  {h.tipo_acao !== 'EXCLUSÃO' && (
+                  {h.tipo_acao !== 'EXCLUSÃO' && h.tipo_acao !== 'LIMPEZA TOTAL' && (
                     <button
                       onClick={() => handleDesfazerAlteracao(h)}
                       className="px-3 py-1.5 bg-indigo-600 rounded-lg text-white font-medium shrink-0"

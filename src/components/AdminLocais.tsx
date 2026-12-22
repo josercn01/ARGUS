@@ -20,8 +20,6 @@ import {
   RotateCcw,
   CheckCircle2,
   Copy,
-  UserCheck,
-  Users,
 } from 'lucide-react';
 
 export interface AdminRecord {
@@ -98,7 +96,13 @@ function extractSheetRowsWithRealHeader(ws: XLSX.WorkSheet): Record<string, stri
 
 function isGenericLogin(tipoLogin?: string, admins?: string): boolean {
   const t = (tipoLogin || '').toUpperCase();
-  if (t.includes('GENÉRICO') || t.includes('GENERICO') || t.includes('SERVIÇO') || t.includes('SERVICO') || t.includes('GRUPO')) {
+  if (
+    t.includes('GENÉRICO') ||
+    t.includes('GENERICO') ||
+    t.includes('SERVIÇO') ||
+    t.includes('SERVICO') ||
+    t.includes('GRUPO')
+  ) {
     return true;
   }
   const a = (admins || '').toUpperCase();
@@ -343,6 +347,10 @@ export const AdminLocais: React.FC = () => {
     return { totalUsuariosPadrao: padrao, totalGenericosServico: generico };
   }, [data]);
 
+  const totalAdminsCard = totalUsuariosPadrao + totalGenericosServico;
+  const pctPadrao = totalAdminsCard > 0 ? ((totalUsuariosPadrao / totalAdminsCard) * 100).toFixed(1) : '0.0';
+  const pctGenericos = totalAdminsCard > 0 ? ((totalGenericosServico / totalAdminsCard) * 100).toFixed(1) : '0.0';
+
   const totalAlertas = useMemo(
     () =>
       data.filter((i) => {
@@ -466,14 +474,17 @@ export const AdminLocais: React.FC = () => {
     }
   };
 
-  // Botão Desfazer Alteração revisado: trata CRIAÇÃO, EDIÇÃO, IMPORTAÇÃO e EXCLUSÃO
   const handleDesfazerAlteracao = async (itemHist: HistoryItem) => {
     if (itemHist.tipo_acao === 'LIMPEZA TOTAL' || itemHist.endereco_logico === 'BASE_COMPLETA') {
       alert('Limpeza total não pode ser revertida automaticamente. Reimporte a planilha de backup.');
       return;
     }
 
-    if (!window.confirm(`Deseja reverter a ação "${itemHist.tipo_acao}" na estação ${itemHist.endereco_logico}?`)) {
+    if (
+      !window.confirm(
+        `Deseja reverter a ação "${itemHist.tipo_acao}" na estação ${itemHist.endereco_logico}?`
+      )
+    ) {
       return;
     }
 
@@ -515,7 +526,11 @@ export const AdminLocais: React.FC = () => {
             ? 'LOGIN GENÉRICO / GRUPO DE USUÁRIOS'
             : 'USUÁRIO PADRÃO',
           departamento: 'Geral',
-          alerta: calcularAlertaRecord({ endereco_logico: host, administradores: adminsRestaurados, departamento: 'Geral' }),
+          alerta: calcularAlertaRecord({
+            endereco_logico: host,
+            administradores: adminsRestaurados,
+            departamento: 'Geral',
+          }),
           modificado_por: modificadoPorStr,
           updated_at: new Date().toISOString(),
         };
@@ -889,54 +904,82 @@ export const AdminLocais: React.FC = () => {
         </div>
       </header>
 
-      {/* Cards de Indicadores (sem Grupo de Lotação; com Padrão vs Genéricos/Serviço) */}
+      {/* Grade de Cards (Card Único de Usuários Administradores + Estações + Alertas + Departamentos) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-slate-400 uppercase">Estações / Admins</p>
-          <p className="text-3xl font-extrabold text-white mt-1">{totalRegistros}</p>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg flex flex-col justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-400 uppercase">Estações</p>
+            <p className="text-3xl font-extrabold text-white mt-1">{totalRegistros}</p>
+          </div>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>{totalAdminsGeral} atribuições</span>
-            <Shield className="w-4 h-4 text-blue-400" />
+            <Database className="w-4 h-4 text-blue-400" />
           </div>
         </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-emerald-400 uppercase">Usuários Padrão</p>
-          <p className="text-3xl font-extrabold text-emerald-400 mt-1">{totalUsuariosPadrao}</p>
-          <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Contas nominais</span>
-            <UserCheck className="w-4 h-4 text-emerald-400" />
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg lg:col-span-2 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-slate-400 uppercase">
+                Total de Usuários Administradores
+              </p>
+              <Shield className="w-4 h-4 text-blue-400" />
+            </div>
+            <div className="flex items-baseline gap-3 mt-1">
+              <p className="text-3xl font-extrabold text-white">{totalAdminsCard}</p>
+              <span className="text-xs text-slate-400">
+                {totalUsuariosPadrao} padrão • {totalGenericosServico} genéricos/serviço
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-cyan-400 uppercase">Genéricos / Serviço</p>
-          <p className="text-3xl font-extrabold text-cyan-400 mt-1">{totalGenericosServico}</p>
-          <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Grupos e contas de serviço</span>
-            <Users className="w-4 h-4 text-cyan-400" />
+          <div className="mt-4 space-y-2 pt-3 border-t border-[#1e293b]">
+            <div className="w-full h-2 bg-[#1e293b] rounded-full overflow-hidden flex">
+              <div
+                className="h-full bg-emerald-400 transition-all duration-300"
+                style={{ width: `${pctPadrao}%` }}
+              />
+              <div
+                className="h-full bg-cyan-400 transition-all duration-300"
+                style={{ width: `${pctGenericos}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-emerald-400 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                Usuários padrão {pctPadrao}%
+              </span>
+              <span className="text-cyan-400 font-medium flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                Usuários genéricos {pctGenericos}%
+              </span>
+            </div>
           </div>
         </div>
 
         <div
           onClick={() => setFilterAlerta(!filterAlerta)}
-          className={`p-5 rounded-2xl border cursor-pointer transition-all shadow-lg ${
+          className={`p-5 rounded-2xl border cursor-pointer transition-all shadow-lg flex flex-col justify-between ${
             filterAlerta
               ? 'bg-[#0b1329] border-amber-500 ring-2 ring-amber-500/30'
               : 'bg-[#0b1329] border-[#1e293b] hover:border-amber-500/40'
           }`}
         >
-          <p className="text-xs font-semibold text-amber-400 uppercase">ALERTAS</p>
-          <p className="text-3xl font-extrabold text-amber-400 mt-1">{totalAlertas}</p>
+          <div>
+            <p className="text-xs font-semibold text-amber-400 uppercase">ALERTAS</p>
+            <p className="text-3xl font-extrabold text-amber-400 mt-1">{totalAlertas}</p>
+          </div>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>{filterAlerta ? 'Filtro ativo' : 'Clique para filtrar'}</span>
             <AlertTriangle className="w-4 h-4 text-amber-400" />
           </div>
         </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-slate-400 uppercase">DEPARTAMENTO</p>
-          <p className="text-3xl font-extrabold text-white mt-1">{topDepartamentos.length}</p>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg flex flex-col justify-between">
+          <div>
+            <p className="text-xs font-semibold text-slate-400 uppercase">DEPARTAMENTO</p>
+            <p className="text-3xl font-extrabold text-white mt-1">{topDepartamentos.length}</p>
+          </div>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Unidades mapeadas</span>
             <Briefcase className="w-4 h-4 text-purple-400" />

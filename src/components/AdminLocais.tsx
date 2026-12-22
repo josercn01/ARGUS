@@ -19,6 +19,8 @@ import {
   Layers,
   Briefcase,
   RotateCcw,
+  CheckCircle2,
+  Copy,
 } from 'lucide-react';
 
 export interface AdminRecord {
@@ -49,6 +51,8 @@ export interface HistoryItem {
   updated_at: string;
   tipo_acao: string;
 }
+
+type ImportStatus = 'idle' | 'reading' | 'grouping' | 'uploading' | 'success' | 'error';
 
 function normalizeHeader(h: string): string {
   return String(h || '')
@@ -100,6 +104,14 @@ export const AdminLocais: React.FC = () => {
   const [search, setSearch] = useState<string>('');
   const [filterAlerta, setFilterAlerta] = useState<boolean>(false);
 
+  // Estado do modal de progresso / erro da importação
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [importStatus, setImportStatus] = useState<ImportStatus>('idle');
+  const [importProgress, setImportProgress] = useState<number>(0);
+  const [importStep, setImportStep] = useState<string>('');
+  const [importLogs, setImportLogs] = useState<string[]>([]);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [currentRecord, setCurrentRecord] = useState<Partial<AdminRecord>>({});
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -109,6 +121,11 @@ export const AdminLocais: React.FC = () => {
     loadData();
     loadHistorico();
   }, []);
+
+  const appendImportLog = (msg: string) => {
+    const hora = new Date().toLocaleTimeString('pt-BR');
+    setImportLogs((prev) => [...prev, `[${hora}] ${msg}`]);
+  };
 
   const contarAdmins = (adminsStr: string): number => {
     if (!adminsStr) return 0;
@@ -465,132 +482,169 @@ export const AdminLocais: React.FC = () => {
     if (!file) return;
 
     setImporting(true);
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        const nomeUsuario =
-          user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
-        const emailUsuario = user?.email || '';
-        const modificadoPorStr = emailUsuario ? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
+    setImportModalOpen(true);
+    setImportStatus('reading');
+    setImportProgress(5);
+    setImportStep('Lendo arquivo e identificando cabeçalho...');
+    setImportError(null);
+    setImportLogs([]);
+    appendImportLog(`Arquivo selecionado: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`);
 
-        const buffer = evt.target?.result;
-        const wb = XLSX.read(buffer, { type: 'array' });
-        const ws = wb.Sheets['Base_Completa'] || wb.Sheets[wb.SheetNames[0]];
-        const importedRows = extractSheetRowsWithRealHeader(ws);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const nomeUsuario =
+        user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+      const emailUsuario = user?.email || '';
+      const modificadoPorStr = emailUsuario ? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
 
-        const agrupado = new Map<string, AdminRecord>();
+      const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (evt) => resolve(evt.target?.result as ArrayBuffer);
+        reader.onerror = () => reject(new Error('Falha ao ler o arquivo no navegador.'));
+        reader.readAsArrayBuffer(file);
+      });
 
-        for (const row of importedRows) {
-          const host = (
-            row['Estação de trabalho'] ||
-            row['ESTAÇÃO DE TRABALHO'] ||
-            row['ENDEREÇO LÓGICO'] ||
-            ''
-          )
-            .trim()
-            .toUpperCase();
-          if (!host) continue;
+      const wb = XLSX.read(buffer, { type: 'array' });
+      const sheetName = wb.Sheets['Base_Completa'] ? 'Base_Completa' : wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      const importedRows = extractSheetRowsWithRealHeader(ws);
 
-          const usuario = (row['Usuário'] || row['ADMINISTRADORES LOCAIS'] || '').trim();
-          const tipoLogin = (row['TIPO DE LOGIN'] || '').trim();
-          const grupoLotacao = (row['Grupo de Lotação (Fórmula Automática)'] || '').trim();
-          const departamento = (row['Departamento'] || row['DEPARTAMENTO'] || '').trim();
-          const vinculoFuncional = (row['Vínculo Funcional (Fórmula Automática)'] || '').trim();
-          const cargoOriginal = (row['Cargo Original'] || '').trim();
-          const localizacaoEstacao = (row['Localização da estação'] || '').trim();
-          const justificativaObs = (row['Justificativa/observações'] || '').trim();
-
-          const atual = agrupado.get(host);
-          if (!atual) {
-            agrupado.set(host, {
-              endereco_logico: host,
-              administradores: usuario,
-              usuario_login: usuario,
-              tipo_login: tipoLogin,
-              grupo_lotacao: grupoLotacao,
-              departamento: departamento || 'Geral',
-              vinculo_funcional: vinculoFuncional,
-              cargo_original: cargoOriginal,
-              localizacao_estacao: localizacaoEstacao,
-              justificativa_obs: justificativaObs,
-              setor: grupoLotacao || departamento || 'Geral',
-              justificativa: justificativaObs,
-              alerta: 'OK',
-              modificado_por: modificadoPorStr,
-              updated_at: new Date().toISOString(),
-            });
-          } else {
-            const listaAdmins = Array.from(
-              new Set(
-                `${atual.administradores} | ${usuario}`
-                  .split('|')
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-              )
-            );
-            atual.administradores = listaAdmins.join(' | ');
-            atual.usuario_login = atual.administradores;
-            if (justificativaObs && !atual.justificativa_obs?.includes(justificativaObs)) {
-              atual.justificativa_obs = [atual.justificativa_obs, justificativaObs].filter(Boolean).join(' | ');
-            }
-          }
-        }
-
-        const currentMap = new Map(
-          data.map((item) => [item.endereco_logico.trim().toUpperCase(), item])
-        );
-
-        const payloadToUpsert: AdminRecord[] = [];
-        let added = 0;
-        let updated = 0;
-
-        for (const [host, rec] of agrupado.entries()) {
-          const existing = currentMap.get(host);
-          if (!existing) {
-            added++;
-            payloadToUpsert.push(rec);
-            await registrarHistorico(host, '(Nenhum)', rec.administradores, 'IMPORTAÇÃO (NOVO)', nomeUsuario, emailUsuario);
-          } else {
-            updated++;
-            payloadToUpsert.push({
-              ...rec,
-              id: existing.id,
-              alerta: existing.alerta || 'OK',
-            });
-            if (existing.administradores !== rec.administradores) {
-              await registrarHistorico(
-                host,
-                existing.administradores,
-                rec.administradores,
-                'IMPORTAÇÃO (ATUALIZAÇÃO)',
-                nomeUsuario,
-                emailUsuario
-              );
-            }
-          }
-        }
-
-        for (let i = 0; i < payloadToUpsert.length; i += 300) {
-          const chunk = payloadToUpsert.slice(i, i + 300);
-          const { error } = await supabase
-            .from('administradores_locais')
-            .upsert(chunk, { onConflict: 'endereco_logico' });
-          if (error) throw error;
-        }
-
-        alert(`Importação concluída! Estações atualizadas: ${updated} | Novas: ${added}`);
-        loadData();
-      } catch (err: any) {
-        alert(`Erro na importação: ${err.message}`);
-      } finally {
-        setImporting(false);
-        if (e.target) e.target.value = '';
+      appendImportLog(`Aba "${sheetName}": ${importedRows.length} linhas de dados lidas.`);
+      if (importedRows.length === 0) {
+        throw new Error('Nenhuma linha válida encontrada na planilha.');
       }
-    };
-    reader.readAsArrayBuffer(file);
+
+      setImportStatus('grouping');
+      setImportProgress(20);
+      setImportStep('Consolidando estações e usuários...');
+
+      const agrupado = new Map<string, AdminRecord>();
+      for (const row of importedRows) {
+        const host = (
+          row['Estação de trabalho'] ||
+          row['ESTAÇÃO DE TRABALHO'] ||
+          row['ENDEREÇO LÓGICO'] ||
+          ''
+        )
+          .trim()
+          .toUpperCase();
+        if (!host) continue;
+
+        const usuario = (row['Usuário'] || row['ADMINISTRADORES LOCAIS'] || '').trim();
+        const tipoLogin = (row['TIPO DE LOGIN'] || '').trim();
+        const grupoLotacao = (row['Grupo de Lotação (Fórmula Automática)'] || '').trim();
+        const departamento = (row['Departamento'] || row['DEPARTAMENTO'] || '').trim();
+        const vinculoFuncional = (row['Vínculo Funcional (Fórmula Automática)'] || '').trim();
+        const cargoOriginal = (row['Cargo Original'] || '').trim();
+        const localizacaoEstacao = (row['Localização da estação'] || '').trim();
+        const justificativaObs = (row['Justificativa/observações'] || '').trim();
+
+        const atual = agrupado.get(host);
+        if (!atual) {
+          agrupado.set(host, {
+            endereco_logico: host,
+            administradores: usuario,
+            usuario_login: usuario,
+            tipo_login: tipoLogin,
+            grupo_lotacao: grupoLotacao,
+            departamento: departamento || 'Geral',
+            vinculo_funcional: vinculoFuncional,
+            cargo_original: cargoOriginal,
+            localizacao_estacao: localizacaoEstacao,
+            justificativa_obs: justificativaObs,
+            setor: grupoLotacao || departamento || 'Geral',
+            justificativa: justificativaObs,
+            alerta: 'OK',
+            modificado_por: modificadoPorStr,
+            updated_at: new Date().toISOString(),
+          });
+        } else {
+          const listaAdmins = Array.from(
+            new Set(
+              `${atual.administradores} | ${usuario}`
+                .split('|')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          );
+          atual.administradores = listaAdmins.join(' | ');
+          atual.usuario_login = atual.administradores;
+          if (justificativaObs && !atual.justificativa_obs?.includes(justificativaObs)) {
+            atual.justificativa_obs = [atual.justificativa_obs, justificativaObs].filter(Boolean).join(' | ');
+          }
+        }
+      }
+
+      const currentMap = new Map(
+        data.map((item) => [item.endereco_logico.trim().toUpperCase(), item])
+      );
+
+      const payloadToUpsert: AdminRecord[] = [];
+      let added = 0;
+      let updated = 0;
+
+      for (const [host, rec] of agrupado.entries()) {
+        const existing = currentMap.get(host);
+        if (!existing) {
+          added++;
+          payloadToUpsert.push(rec);
+        } else {
+          updated++;
+          payloadToUpsert.push({
+            ...rec,
+            id: existing.id,
+            alerta: existing.alerta || 'OK',
+          });
+        }
+      }
+
+      appendImportLog(
+        `Consolidação concluída: ${payloadToUpsert.length} estações (${added} novas, ${updated} atualizadas).`
+      );
+
+      setImportStatus('uploading');
+      const batchSize = 300;
+      const totalBatches = Math.max(1, Math.ceil(payloadToUpsert.length / batchSize));
+
+      for (let i = 0; i < payloadToUpsert.length; i += batchSize) {
+        const loteNum = Math.floor(i / batchSize) + 1;
+        const chunk = payloadToUpsert.slice(i, i + batchSize);
+        setImportStep(`Enviando lote ${loteNum}/${totalBatches} para o Supabase...`);
+        appendImportLog(`Enviando lote ${loteNum}/${totalBatches} (${chunk.length} estações)...`);
+
+        const { error } = await supabase
+          .from('administradores_locais')
+          .upsert(chunk, { onConflict: 'endereco_logico' });
+
+        if (error) {
+          throw new Error(
+            `Falha no lote ${loteNum}/${totalBatches}: ${error.message} (código: ${error.code || 'N/A'}${
+              error.details ? `, detalhes: ${error.details}` : ''
+            })`
+          );
+        }
+
+        const pct = 25 + Math.round(((i + chunk.length) / payloadToUpsert.length) * 70);
+        setImportProgress(Math.min(95, pct));
+      }
+
+      setImportProgress(100);
+      setImportStatus('success');
+      setImportStep(`Importação concluída (${added} novas, ${updated} atualizadas).`);
+      appendImportLog('Base sincronizada com sucesso. Atualizando painel...');
+      await loadData();
+    } catch (err: any) {
+      const msg = err?.message || JSON.stringify(err) || 'Erro desconhecido na importação.';
+      setImportStatus('error');
+      setImportError(msg);
+      setImportStep('Falha durante a importação.');
+      appendImportLog(`ERRO: ${msg}`);
+    } finally {
+      setImporting(false);
+      if (e.target) e.target.value = '';
+    }
   };
 
   const exportarBaseCompletaExcel = () => {
@@ -677,7 +731,7 @@ export const AdminLocais: React.FC = () => {
             }`}
           >
             <Upload className="w-4 h-4" />
-            {importing ? 'Importando...' : 'Importar Planilha'}
+            {importing ? `Importando (${importProgress}%)...` : 'Importar Planilha'}
             <input
               type="file"
               accept=".xlsx,.xls,.csv"
@@ -940,6 +994,90 @@ export const AdminLocais: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Modal de Progresso e Erro da Importação */}
+      {importModalOpen && (
+        <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl w-full max-w-xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#1e293b] pb-3">
+              <div className="flex items-center gap-2">
+                {importStatus === 'error' ? (
+                  <AlertTriangle className="w-5 h-5 text-rose-400" />
+                ) : importStatus === 'success' ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                ) : (
+                  <RefreshCw className="w-5 h-5 text-blue-400 animate-spin" />
+                )}
+                <h3 className="text-base font-bold text-white">Processo de Importação</h3>
+              </div>
+              <button
+                onClick={() => setImportModalOpen(false)}
+                disabled={importing}
+                className="text-slate-400 hover:text-white disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-300 font-medium">{importStep}</span>
+                <span className="font-mono font-bold text-cyan-400">{importProgress}%</span>
+              </div>
+              <div className="w-full h-3 bg-[#0f172a] rounded-full overflow-hidden border border-[#1e293b]">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    importStatus === 'error'
+                      ? 'bg-rose-500'
+                      : importStatus === 'success'
+                        ? 'bg-emerald-500'
+                        : 'bg-gradient-to-r from-blue-600 to-cyan-400'
+                  }`}
+                  style={{ width: `${importProgress}%` }}
+                />
+              </div>
+            </div>
+
+            {importError && (
+              <div className="bg-rose-950/70 border border-rose-500/40 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-rose-300 uppercase">Erro detectado</span>
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard?.writeText(importError)}
+                    className="text-xs text-rose-200 hover:text-white flex items-center gap-1"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> Copiar erro
+                  </button>
+                </div>
+                <p className="text-xs font-mono text-rose-200 break-words">{importError}</p>
+              </div>
+            )}
+
+            <div className="bg-[#070d1d] border border-[#1e293b] rounded-xl p-3 max-h-52 overflow-y-auto font-mono text-[11px] space-y-1">
+              {importLogs.map((log, i) => (
+                <div
+                  key={i}
+                  className={log.includes('ERRO:') ? 'text-rose-300' : 'text-slate-300'}
+                >
+                  {log}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                disabled={importing}
+                className="px-4 py-2 bg-[#1e293b] hover:bg-[#334155] disabled:opacity-50 rounded-lg text-xs font-semibold text-white"
+              >
+                {importing ? 'Aguarde...' : 'Fechar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isModalOpen && (
         <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">

@@ -16,11 +16,12 @@ import {
   User,
   Clock,
   Shield,
-  Layers,
   Briefcase,
   RotateCcw,
   CheckCircle2,
   Copy,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 
 export interface AdminRecord {
@@ -95,16 +96,56 @@ function extractSheetRowsWithRealHeader(ws: XLSX.WorkSheet): Record<string, stri
   return records;
 }
 
+function isGenericLogin(tipoLogin?: string, admins?: string): boolean {
+  const t = (tipoLogin || '').toUpperCase();
+  if (t.includes('GENÉRICO') || t.includes('GENERICO') || t.includes('SERVIÇO') || t.includes('SERVICO') || t.includes('GRUPO')) {
+    return true;
+  }
+  const a = (admins || '').toUpperCase();
+  return (
+    a.includes('SEC-ADMINISTRADORES') ||
+    a.includes('SVC-') ||
+    a.includes('ADM-') ||
+    a.includes('GRUPO') ||
+    a.includes('GENÉRICO') ||
+    a.includes('GENERICO')
+  );
+}
+
+function contarAdmins(adminsStr?: string): number {
+  if (!adminsStr) return 0;
+  return adminsStr
+    .split(/[|,]/)
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '(Nenhum)' && s !== '(Excluído)').length;
+}
+
+function calcularAlertaRecord(rec: Partial<AdminRecord>): string {
+  const admins = (rec.administradores || '').trim();
+  const qtd = contarAdmins(admins);
+  const dept = (rec.departamento || '').trim().toUpperCase();
+  const motivos: string[] = [];
+
+  if (qtd === 0) motivos.push('SEM ADMIN');
+  if (isGenericLogin(rec.tipo_login, admins)) motivos.push('GENÉRICO / SERVIÇO');
+  if (qtd > 2) motivos.push(`MÚLTIPLOS ADMINS (${qtd})`);
+  if (!dept || dept === 'GERAL' || dept === 'NÃO DEFINIDO' || dept === 'NAO DEFINIDO') {
+    motivos.push('SEM DEPARTAMENTO');
+  }
+
+  return motivos.length ? motivos.join(' | ') : 'OK';
+}
+
 export const AdminLocais: React.FC = () => {
   const [data, setData] = useState<AdminRecord[]>([]);
   const [historico, setHistorico] = useState<HistoryItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [importing, setImporting] = useState<boolean>(false);
   const [deletingAll, setDeletingAll] = useState<boolean>(false);
+  const [revertingId, setRevertingId] = useState<string | null>(null);
   const [search, setSearch] = useState<string>('');
   const [filterAlerta, setFilterAlerta] = useState<boolean>(false);
 
-  // Estado do modal de progresso / erro da importação
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
   const [importStatus, setImportStatus] = useState<ImportStatus>('idle');
   const [importProgress, setImportProgress] = useState<number>(0);
@@ -125,14 +166,6 @@ export const AdminLocais: React.FC = () => {
   const appendImportLog = (msg: string) => {
     const hora = new Date().toLocaleTimeString('pt-BR');
     setImportLogs((prev) => [...prev, `[${hora}] ${msg}`]);
-  };
-
-  const contarAdmins = (adminsStr: string): number => {
-    if (!adminsStr) return 0;
-    return adminsStr
-      .split(/[|,]/)
-      .map((s) => s.trim())
-      .filter(Boolean).length;
   };
 
   const loadData = async () => {
@@ -173,25 +206,16 @@ export const AdminLocais: React.FC = () => {
 
   const loadHistorico = async () => {
     try {
-      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-      const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      if (!supabaseUrl || !supabaseKey) {
+      const { data: histData, error } = await supabase
+        .from('administradores_locais_historico')
+        .select('*')
+        .order('updated_at', { ascending: false })
+        .limit(50);
+
+      if (error) {
         setHistorico([]);
         return;
       }
-      const headers = {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
-      };
-      const res = await fetch(
-        `${supabaseUrl}/rest/v1/administradores_locais_historico?select=*&order=updated_at.desc&limit=20`,
-        { headers }
-      );
-      if (!res.ok) {
-        setHistorico([]);
-        return;
-      }
-      const histData = await res.json();
       setHistorico(histData || []);
     } catch {
       setHistorico([]);
@@ -281,7 +305,7 @@ export const AdminLocais: React.FC = () => {
       );
 
       setData([]);
-      alert(`Base apagada com sucesso (${totalAtual} registros removidos). Agora você pode importar a base atualizada.`);
+      alert(`Base apagada com sucesso (${totalAtual} registros removidos).`);
       await loadData();
     } catch (err: any) {
       alert(`Erro ao apagar toda a base: ${err.message}`);
@@ -299,32 +323,32 @@ export const AdminLocais: React.FC = () => {
     return Object.entries(counts).sort((a, b) => b[1] - a[1]);
   }, [data]);
 
-  const topGruposLotacao = useMemo(() => {
-    const counts: Record<string, number> = {};
-    data.forEach((item) => {
-      const grp = (item.grupo_lotacao || item.setor || 'Não Definido').trim() || 'Não Definido';
-      counts[grp] = (counts[grp] || 0) + 1;
-    });
-    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  }, [data]);
-
-  const totalDepartamentosGeral = useMemo(
-    () => new Set(data.map((i) => (i.departamento || 'Não Definido').trim().toUpperCase())).size,
-    [data]
-  );
-
-  const totalGruposGeral = useMemo(
-    () => new Set(data.map((i) => (i.grupo_lotacao || i.setor || 'Não Definido').trim().toUpperCase())).size,
-    [data]
-  );
-
   const totalRegistros = data.length;
   const totalAdminsGeral = useMemo(
     () => data.reduce((acc, item) => acc + contarAdmins(item.administradores), 0),
     [data]
   );
+
+  const { totalUsuariosPadrao, totalGenericosServico } = useMemo(() => {
+    let padrao = 0;
+    let generico = 0;
+    data.forEach((item) => {
+      const qtd = Math.max(1, contarAdmins(item.administradores));
+      if (isGenericLogin(item.tipo_login, item.administradores)) {
+        generico += qtd;
+      } else {
+        padrao += qtd;
+      }
+    });
+    return { totalUsuariosPadrao: padrao, totalGenericosServico: generico };
+  }, [data]);
+
   const totalAlertas = useMemo(
-    () => data.filter((i) => Boolean(i.alerta && i.alerta.trim().toUpperCase() !== 'OK')).length,
+    () =>
+      data.filter((i) => {
+        const alertaEfetivo = (i.alerta && i.alerta.trim()) || calcularAlertaRecord(i);
+        return alertaEfetivo.toUpperCase() !== 'OK';
+      }).length,
     [data]
   );
 
@@ -333,7 +357,7 @@ export const AdminLocais: React.FC = () => {
       endereco_logico: '',
       administradores: '',
       usuario_login: '',
-      tipo_login: '',
+      tipo_login: 'USUÁRIO PADRÃO',
       grupo_lotacao: '',
       departamento: '',
       vinculo_funcional: '',
@@ -369,12 +393,17 @@ export const AdminLocais: React.FC = () => {
 
     const host = currentRecord.endereco_logico.trim().toUpperCase();
     const adminsNovos = currentRecord.administradores.trim();
+    const alertaCalculado = calcularAlertaRecord({
+      ...currentRecord,
+      endereco_logico: host,
+      administradores: adminsNovos,
+    });
 
     const payload: AdminRecord = {
       endereco_logico: host,
       administradores: adminsNovos,
       usuario_login: currentRecord.usuario_login?.trim() || adminsNovos,
-      tipo_login: currentRecord.tipo_login?.trim() || '',
+      tipo_login: currentRecord.tipo_login?.trim() || 'USUÁRIO PADRÃO',
       grupo_lotacao: currentRecord.grupo_lotacao?.trim() || '',
       departamento: currentRecord.departamento?.trim() || 'Geral',
       vinculo_funcional: currentRecord.vinculo_funcional?.trim() || '',
@@ -383,7 +412,7 @@ export const AdminLocais: React.FC = () => {
       justificativa_obs: currentRecord.justificativa_obs?.trim() || '',
       setor: currentRecord.grupo_lotacao?.trim() || currentRecord.departamento?.trim() || 'Geral',
       justificativa: currentRecord.justificativa_obs?.trim() || '',
-      alerta: currentRecord.alerta?.trim() || 'OK',
+      alerta: alertaCalculado,
       modificado_por: modificadoPorStr,
       updated_at: new Date().toISOString(),
     };
@@ -396,7 +425,14 @@ export const AdminLocais: React.FC = () => {
           .update(payload)
           .eq('id', currentRecord.id);
         if (error) throw error;
-        await registrarHistorico(host, antigo?.administradores || '', adminsNovos, 'EDIÇÃO', nomeUsuario, emailUsuario);
+        await registrarHistorico(
+          host,
+          antigo?.administradores || '',
+          adminsNovos,
+          'EDIÇÃO',
+          nomeUsuario,
+          emailUsuario
+        );
       } else {
         const { error } = await supabase.from('administradores_locais').insert([payload]);
         if (error) throw error;
@@ -404,7 +440,7 @@ export const AdminLocais: React.FC = () => {
       }
 
       setIsModalOpen(false);
-      loadData();
+      await loadData();
     } catch (err: any) {
       alert(`Erro ao salvar registro: ${err.message}`);
     }
@@ -424,14 +460,24 @@ export const AdminLocais: React.FC = () => {
       if (error) throw error;
 
       await registrarHistorico(host, admins, '(Excluído)', 'EXCLUSÃO', nomeUsuario, emailUsuario);
-      loadData();
+      await loadData();
     } catch (err: any) {
       alert(`Erro ao excluir: ${err.message}`);
     }
   };
 
+  // Botão Desfazer Alteração revisado: trata CRIAÇÃO, EDIÇÃO, IMPORTAÇÃO e EXCLUSÃO
   const handleDesfazerAlteracao = async (itemHist: HistoryItem) => {
-    if (!confirm(`Reverter a estação ${itemHist.endereco_logico}?`)) return;
+    if (itemHist.tipo_acao === 'LIMPEZA TOTAL' || itemHist.endereco_logico === 'BASE_COMPLETA') {
+      alert('Limpeza total não pode ser revertida automaticamente. Reimporte a planilha de backup.');
+      return;
+    }
+
+    if (!window.confirm(`Deseja reverter a ação "${itemHist.tipo_acao}" na estação ${itemHist.endereco_logico}?`)) {
+      return;
+    }
+
+    setRevertingId(itemHist.id);
     try {
       const {
         data: { user },
@@ -443,37 +489,107 @@ export const AdminLocais: React.FC = () => {
         ? `${nomeUsuario} (${emailUsuario}) (REVERSÃO)`
         : `${nomeUsuario} (REVERSÃO)`;
 
-      const existente = data.find(
-        (i) => i.endereco_logico.toUpperCase() === itemHist.endereco_logico.toUpperCase()
-      );
-      if (!existente?.id) {
-        alert('Estação não encontrada na base atual para reversão.');
-        return;
-      }
+      const host = itemHist.endereco_logico.trim().toUpperCase();
+      const existente = data.find((i) => i.endereco_logico.toUpperCase() === host);
 
-      const { error } = await supabase
-        .from('administradores_locais')
-        .update({
-          administradores: itemHist.administradores_antigos,
-          usuario_login: itemHist.administradores_antigos,
+      if (itemHist.tipo_acao === 'CRIAÇÃO' || itemHist.administradores_antigos === '(Nenhum)') {
+        if (existente?.id) {
+          const { error } = await supabase.from('administradores_locais').delete().eq('id', existente.id);
+          if (error) throw error;
+        }
+        await registrarHistorico(
+          host,
+          itemHist.administradores_novos,
+          '(Removido por reversão)',
+          'REVERSÃO',
+          nomeUsuario,
+          emailUsuario
+        );
+      } else if (itemHist.tipo_acao === 'EXCLUSÃO' || itemHist.administradores_novos === '(Excluído)') {
+        const adminsRestaurados = itemHist.administradores_antigos || '';
+        const payloadRestaurado: AdminRecord = {
+          endereco_logico: host,
+          administradores: adminsRestaurados,
+          usuario_login: adminsRestaurados,
+          tipo_login: isGenericLogin('', adminsRestaurados)
+            ? 'LOGIN GENÉRICO / GRUPO DE USUÁRIOS'
+            : 'USUÁRIO PADRÃO',
+          departamento: 'Geral',
+          alerta: calcularAlertaRecord({ endereco_logico: host, administradores: adminsRestaurados, departamento: 'Geral' }),
           modificado_por: modificadoPorStr,
           updated_at: new Date().toISOString(),
-        })
-        .eq('id', existente.id);
-      if (error) throw error;
+        };
+        const { error } = await supabase
+          .from('administradores_locais')
+          .upsert([payloadRestaurado], { onConflict: 'endereco_logico' });
+        if (error) throw error;
 
-      await registrarHistorico(
-        itemHist.endereco_logico,
-        itemHist.administradores_novos,
-        itemHist.administradores_antigos,
-        'REVERSÃO',
-        nomeUsuario,
-        emailUsuario
-      );
+        await registrarHistorico(
+          host,
+          '(Excluído)',
+          adminsRestaurados,
+          'REVERSÃO',
+          nomeUsuario,
+          emailUsuario
+        );
+      } else {
+        const adminsAntigos = itemHist.administradores_antigos || '';
+        const alertaRecalc = calcularAlertaRecord({
+          endereco_logico: host,
+          administradores: adminsAntigos,
+          departamento: existente?.departamento,
+          tipo_login: existente?.tipo_login,
+        });
+
+        if (existente?.id) {
+          const { error } = await supabase
+            .from('administradores_locais')
+            .update({
+              administradores: adminsAntigos,
+              usuario_login: adminsAntigos,
+              alerta: alertaRecalc,
+              modificado_por: modificadoPorStr,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', existente.id);
+          if (error) throw error;
+        } else {
+          const { error } = await supabase
+            .from('administradores_locais')
+            .upsert(
+              [
+                {
+                  endereco_logico: host,
+                  administradores: adminsAntigos,
+                  usuario_login: adminsAntigos,
+                  departamento: 'Geral',
+                  alerta: alertaRecalc,
+                  modificado_por: modificadoPorStr,
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              { onConflict: 'endereco_logico' }
+            );
+          if (error) throw error;
+        }
+
+        await registrarHistorico(
+          host,
+          itemHist.administradores_novos,
+          adminsAntigos,
+          'REVERSÃO',
+          nomeUsuario,
+          emailUsuario
+        );
+      }
+
+      alert(`Alteração revertida com sucesso para ${host}.`);
       setIsHistoryModalOpen(false);
-      loadData();
+      await loadData();
     } catch (err: any) {
       alert(`Erro ao desfazer alteração: ${err.message}`);
+    } finally {
+      setRevertingId(null);
     }
   };
 
@@ -518,7 +634,7 @@ export const AdminLocais: React.FC = () => {
 
       setImportStatus('grouping');
       setImportProgress(20);
-      setImportStep('Consolidando estações e usuários...');
+      setImportStep('Consolidando estações e aplicando regras de alerta...');
 
       const agrupado = new Map<string, AdminRecord>();
       for (const row of importedRows) {
@@ -543,7 +659,7 @@ export const AdminLocais: React.FC = () => {
 
         const atual = agrupado.get(host);
         if (!atual) {
-          agrupado.set(host, {
+          const rec: AdminRecord = {
             endereco_logico: host,
             administradores: usuario,
             usuario_login: usuario,
@@ -559,7 +675,9 @@ export const AdminLocais: React.FC = () => {
             alerta: 'OK',
             modificado_por: modificadoPorStr,
             updated_at: new Date().toISOString(),
-          });
+          };
+          rec.alerta = calcularAlertaRecord(rec);
+          agrupado.set(host, rec);
         } else {
           const listaAdmins = Array.from(
             new Set(
@@ -571,9 +689,13 @@ export const AdminLocais: React.FC = () => {
           );
           atual.administradores = listaAdmins.join(' | ');
           atual.usuario_login = atual.administradores;
+          if (tipoLogin && !atual.tipo_login?.includes(tipoLogin)) {
+            atual.tipo_login = [atual.tipo_login, tipoLogin].filter(Boolean).join(' | ');
+          }
           if (justificativaObs && !atual.justificativa_obs?.includes(justificativaObs)) {
             atual.justificativa_obs = [atual.justificativa_obs, justificativaObs].filter(Boolean).join(' | ');
           }
+          atual.alerta = calcularAlertaRecord(atual);
         }
       }
 
@@ -595,7 +717,6 @@ export const AdminLocais: React.FC = () => {
           payloadToUpsert.push({
             ...rec,
             id: existing.id,
-            alerta: existing.alerta || 'OK',
           });
         }
       }
@@ -620,9 +741,7 @@ export const AdminLocais: React.FC = () => {
 
         if (error) {
           throw new Error(
-            `Falha no lote ${loteNum}/${totalBatches}: ${error.message} (código: ${error.code || 'N/A'}${
-              error.details ? `, detalhes: ${error.details}` : ''
-            })`
+            `Falha no lote ${loteNum}/${totalBatches}: ${error.message} (código: ${error.code || 'N/A'})`
           );
         }
 
@@ -655,13 +774,12 @@ export const AdminLocais: React.FC = () => {
       'QTD ADMINS': contarAdmins(item.administradores),
       Usuário: item.administradores,
       'TIPO DE LOGIN': item.tipo_login || '',
-      'Grupo de Lotação (Fórmula Automática)': item.grupo_lotacao || item.setor || '',
       DEPARTAMENTO: item.departamento || '',
       'Vínculo Funcional (Fórmula Automática)': item.vinculo_funcional || '',
       'Cargo Original': item.cargo_original || '',
       'Localização da estação': item.localizacao_estacao || '',
       'Justificativa/observações': item.justificativa_obs || item.justificativa || '',
-      ALERTAS: item.alerta || 'OK',
+      ALERTAS: (item.alerta && item.alerta.trim()) || calcularAlertaRecord(item),
       'MODIFICADO POR': item.modificado_por || '',
       'ÚLTIMA ATUALIZAÇÃO': item.updated_at
         ? new Date(item.updated_at).toLocaleString('pt-BR')
@@ -677,20 +795,20 @@ export const AdminLocais: React.FC = () => {
   const filteredData = useMemo(() => {
     const q = search.toLowerCase().trim();
     return data.filter((item) => {
+      const alertaEfetivo = (item.alerta && item.alerta.trim()) || calcularAlertaRecord(item);
       const matchesSearch =
         !q ||
         item.endereco_logico.toLowerCase().includes(q) ||
         (item.administradores || '').toLowerCase().includes(q) ||
         (item.tipo_login || '').toLowerCase().includes(q) ||
-        (item.grupo_lotacao || '').toLowerCase().includes(q) ||
         (item.departamento || '').toLowerCase().includes(q) ||
         (item.vinculo_funcional || '').toLowerCase().includes(q) ||
         (item.cargo_original || '').toLowerCase().includes(q) ||
         (item.localizacao_estacao || '').toLowerCase().includes(q) ||
-        (item.justificativa_obs || '').toLowerCase().includes(q);
+        (item.justificativa_obs || '').toLowerCase().includes(q) ||
+        alertaEfetivo.toLowerCase().includes(q);
 
-      const matchesAlerta =
-        !filterAlerta || Boolean(item.alerta && item.alerta.trim().toUpperCase() !== 'OK');
+      const matchesAlerta = !filterAlerta || alertaEfetivo.toUpperCase() !== 'OK';
       return matchesSearch && matchesAlerta;
     });
   }, [data, search, filterAlerta]);
@@ -710,7 +828,10 @@ export const AdminLocais: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-3">
           <button
-            onClick={() => setIsHistoryModalOpen(true)}
+            onClick={() => {
+              loadHistorico();
+              setIsHistoryModalOpen(true);
+            }}
             className="flex items-center gap-2 px-4 py-2 bg-indigo-600/85 text-white rounded-lg hover:bg-indigo-600 text-sm font-medium border border-indigo-500/30"
           >
             <RotateCcw className="w-4 h-4" />
@@ -768,22 +889,32 @@ export const AdminLocais: React.FC = () => {
         </div>
       </header>
 
+      {/* Cards de Indicadores (sem Grupo de Lotação; com Padrão vs Genéricos/Serviço) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-slate-400 uppercase">Estações</p>
+          <p className="text-xs font-semibold text-slate-400 uppercase">Estações / Admins</p>
           <p className="text-3xl font-extrabold text-white mt-1">{totalRegistros}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Total cadastradas</span>
-            <Database className="w-4 h-4 text-blue-400" />
+            <span>{totalAdminsGeral} atribuições</span>
+            <Shield className="w-4 h-4 text-blue-400" />
           </div>
         </div>
 
         <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-slate-400 uppercase">QTD ADMINS</p>
-          <p className="text-3xl font-extrabold text-blue-400 mt-1">{totalAdminsGeral}</p>
+          <p className="text-xs font-semibold text-emerald-400 uppercase">Usuários Padrão</p>
+          <p className="text-3xl font-extrabold text-emerald-400 mt-1">{totalUsuariosPadrao}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Atribuídos nas estações</span>
-            <Shield className="w-4 h-4 text-blue-400" />
+            <span>Contas nominais</span>
+            <UserCheck className="w-4 h-4 text-emerald-400" />
+          </div>
+        </div>
+
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
+          <p className="text-xs font-semibold text-cyan-400 uppercase">Genéricos / Serviço</p>
+          <p className="text-3xl font-extrabold text-cyan-400 mt-1">{totalGenericosServico}</p>
+          <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
+            <span>Grupos e contas de serviço</span>
+            <Users className="w-4 h-4 text-cyan-400" />
           </div>
         </div>
 
@@ -798,87 +929,48 @@ export const AdminLocais: React.FC = () => {
           <p className="text-xs font-semibold text-amber-400 uppercase">ALERTAS</p>
           <p className="text-3xl font-extrabold text-amber-400 mt-1">{totalAlertas}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Revisar permissão</span>
+            <span>{filterAlerta ? 'Filtro ativo' : 'Clique para filtrar'}</span>
             <AlertTriangle className="w-4 h-4 text-amber-400" />
           </div>
         </div>
 
         <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
           <p className="text-xs font-semibold text-slate-400 uppercase">DEPARTAMENTO</p>
-          <p className="text-3xl font-extrabold text-white mt-1">{totalDepartamentosGeral}</p>
+          <p className="text-3xl font-extrabold text-white mt-1">{topDepartamentos.length}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Total cadastrados</span>
-            <Briefcase className="w-4 h-4 text-emerald-400" />
-          </div>
-        </div>
-
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
-          <p className="text-xs font-semibold text-slate-400 uppercase">Grupos de Lotação</p>
-          <p className="text-3xl font-extrabold text-white mt-1">{totalGruposGeral}</p>
-          <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
-            <span>Total cadastrados</span>
-            <Layers className="w-4 h-4 text-purple-400" />
+            <span>Unidades mapeadas</span>
+            <Briefcase className="w-4 h-4 text-purple-400" />
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl space-y-4">
-          <div className="flex items-center gap-3">
-            <BarChart3 className="w-5 h-5 text-blue-400" />
-            <h2 className="text-base font-bold text-white">Top 10 Departamentos</h2>
-          </div>
-          <div className="space-y-3 pt-2">
-            {topDepartamentos.slice(0, 10).map(([dept, count], idx) => {
-              const maxVal = topDepartamentos[0]?.[1] || 1;
-              const pct = Math.round((count / maxVal) * 100);
-              return (
-                <div key={dept} className="space-y-1">
-                  <div className="flex justify-between text-xs font-medium text-slate-300">
-                    <span>
-                      {idx + 1}. {dept}
-                    </span>
-                    <span className="font-bold text-blue-400">{count} est.</span>
-                  </div>
-                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-400"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+      {/* Gráfico único: Top 10 Departamentos */}
+      <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl space-y-4">
+        <div className="flex items-center gap-3">
+          <BarChart3 className="w-5 h-5 text-blue-400" />
+          <h2 className="text-base font-bold text-white">Top 10 Departamentos</h2>
         </div>
-
-        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl space-y-4">
-          <div className="flex items-center gap-3">
-            <BarChart3 className="w-5 h-5 text-purple-400" />
-            <h2 className="text-base font-bold text-white">Top 10 Grupos de Lotação</h2>
-          </div>
-          <div className="space-y-3 pt-2">
-            {topGruposLotacao.slice(0, 10).map(([grp, count], idx) => {
-              const maxVal = topGruposLotacao[0]?.[1] || 1;
-              const pct = Math.round((count / maxVal) * 100);
-              return (
-                <div key={grp} className="space-y-1">
-                  <div className="flex justify-between text-xs font-medium text-slate-300">
-                    <span>
-                      {idx + 1}. {grp}
-                    </span>
-                    <span className="font-bold text-purple-400">{count} est.</span>
-                  </div>
-                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-purple-500 to-pink-500"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+          {topDepartamentos.slice(0, 10).map(([dept, count], idx) => {
+            const maxVal = topDepartamentos[0]?.[1] || 1;
+            const pct = Math.round((count / maxVal) * 100);
+            return (
+              <div key={dept} className="space-y-1">
+                <div className="flex justify-between text-xs font-medium text-slate-300">
+                  <span className="truncate pr-2">
+                    {idx + 1}. {dept}
+                  </span>
+                  <span className="font-bold text-blue-400 shrink-0">{count} est.</span>
                 </div>
-              );
-            })}
-          </div>
+                <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-400"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -887,7 +979,7 @@ export const AdminLocais: React.FC = () => {
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
-            placeholder="Buscar por estação, usuário, login, departamento, cargo..."
+            placeholder="Buscar por estação, usuário, login, departamento, alerta..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-4 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -897,14 +989,13 @@ export const AdminLocais: React.FC = () => {
 
       <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl shadow-xl overflow-hidden">
         <div className="max-h-[600px] overflow-auto relative">
-          <table className="w-full text-left text-sm border-collapse min-w-[1280px]">
+          <table className="w-full text-left text-sm border-collapse min-w-[1220px]">
             <thead className="bg-[#0f172a] text-slate-400 font-semibold uppercase text-xs tracking-wider sticky top-0 z-20 shadow-md">
               <tr className="border-b border-[#1e293b]">
                 <th className="p-4">Estação de trabalho</th>
                 <th className="p-4 text-center">QTD ADMINS</th>
                 <th className="p-4">Usuário</th>
                 <th className="p-4">TIPO DE LOGIN</th>
-                <th className="p-4">Grupo de Lotação</th>
                 <th className="p-4">DEPARTAMENTO</th>
                 <th className="p-4">Vínculo Funcional</th>
                 <th className="p-4">Cargo Original</th>
@@ -918,84 +1009,86 @@ export const AdminLocais: React.FC = () => {
             <tbody className="divide-y divide-[#1e293b]">
               {loading ? (
                 <tr>
-                  <td colSpan={13} className="p-8 text-center text-slate-400">
+                  <td colSpan={12} className="p-8 text-center text-slate-400">
                     Carregando dados...
                   </td>
                 </tr>
               ) : filteredData.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="p-8 text-center text-slate-400">
+                  <td colSpan={12} className="p-8 text-center text-slate-400">
                     Nenhum registro encontrado.
                   </td>
                 </tr>
               ) : (
-                filteredData.map((item) => (
-                  <tr key={item.id || item.endereco_logico} className="hover:bg-[#111c38] transition-colors">
-                    <td className="p-4 font-mono font-bold text-white">{item.endereco_logico}</td>
-                    <td className="p-4 text-center font-bold text-blue-400">
-                      {contarAdmins(item.administradores)}
-                    </td>
-                    <td className="p-4 text-slate-200 max-w-xs break-words">{item.administradores}</td>
-                    <td className="p-4 text-xs text-slate-300">{item.tipo_login || '-'}</td>
-                    <td className="p-4 text-xs text-slate-300">{item.grupo_lotacao || item.setor || '-'}</td>
-                    <td className="p-4 text-xs font-semibold text-slate-200">{item.departamento || '-'}</td>
-                    <td className="p-4 text-xs text-slate-300">{item.vinculo_funcional || '-'}</td>
-                    <td className="p-4 text-xs text-slate-300">{item.cargo_original || '-'}</td>
-                    <td className="p-4 text-xs text-slate-300">{item.localizacao_estacao || '-'}</td>
-                    <td className="p-4 text-xs text-slate-300 max-w-xs break-words">
-                      {item.justificativa_obs || item.justificativa || '-'}
-                    </td>
-                    <td className="p-4 text-xs">
-                      <span
-                        className={`px-2 py-0.5 rounded border ${
-                          (item.alerta || 'OK').toUpperCase() === 'OK'
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                        }`}
-                      >
-                        {item.alerta || 'OK'}
-                      </span>
-                    </td>
-                    <td className="p-4 text-xs text-slate-400">
-                      <div className="flex items-center gap-1 font-medium text-slate-200">
-                        <User className="w-3 h-3 text-blue-400" />
-                        {item.modificado_por || 'Sistema'}
-                      </div>
-                      <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-1">
-                        <Clock className="w-3 h-3" />
-                        {item.updated_at ? new Date(item.updated_at).toLocaleString('pt-BR') : '-'}
-                      </div>
-                    </td>
-                    <td className="p-4 text-center">
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          onClick={() => handleOpenEditModal(item)}
-                          title="Editar"
-                          className="p-1.5 bg-blue-500/10 text-blue-400 rounded-lg hover:bg-blue-500/20 border border-blue-500/20"
+                filteredData.map((item) => {
+                  const alertaEfetivo = (item.alerta && item.alerta.trim()) || calcularAlertaRecord(item);
+                  const isOk = alertaEfetivo.toUpperCase() === 'OK';
+                  return (
+                    <tr key={item.id || item.endereco_logico} className="hover:bg-[#111c38] transition-colors">
+                      <td className="p-4 font-mono font-bold text-white">{item.endereco_logico}</td>
+                      <td className="p-4 text-center font-bold text-blue-400">
+                        {contarAdmins(item.administradores)}
+                      </td>
+                      <td className="p-4 text-slate-200 max-w-xs break-words">{item.administradores}</td>
+                      <td className="p-4 text-xs text-slate-300">{item.tipo_login || '-'}</td>
+                      <td className="p-4 text-xs font-semibold text-slate-200">{item.departamento || '-'}</td>
+                      <td className="p-4 text-xs text-slate-300">{item.vinculo_funcional || '-'}</td>
+                      <td className="p-4 text-xs text-slate-300">{item.cargo_original || '-'}</td>
+                      <td className="p-4 text-xs text-slate-300">{item.localizacao_estacao || '-'}</td>
+                      <td className="p-4 text-xs text-slate-300 max-w-xs break-words">
+                        {item.justificativa_obs || item.justificativa || '-'}
+                      </td>
+                      <td className="p-4 text-xs">
+                        <span
+                          className={`px-2 py-0.5 rounded border whitespace-nowrap ${
+                            isOk
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          }`}
                         >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() =>
-                            item.id &&
-                            handleDeleteRecord(item.id, item.endereco_logico, item.administradores)
-                          }
-                          title="Excluir"
-                          className="p-1.5 bg-rose-500/10 text-rose-400 rounded-lg hover:bg-rose-500/20 border border-rose-500/20"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {alertaEfetivo}
+                        </span>
+                      </td>
+                      <td className="p-4 text-xs text-slate-400">
+                        <div className="flex items-center gap-1 font-medium text-slate-200">
+                          <User className="w-3 h-3 text-blue-400" />
+                          {item.modificado_por || 'Sistema'}
+                        </div>
+                        <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-1">
+                          <Clock className="w-3 h-3" />
+                          {item.updated_at ? new Date(item.updated_at).toLocaleString('pt-BR') : '-'}
+                        </div>
+                      </td>
+                      <td className="p-4 text-center">
+                        <div className="flex items-center justify-center gap-2">
+                          <button
+                            onClick={() => handleOpenEditModal(item)}
+                            title="Editar"
+                            className="p-1.5 bg-blue-500/10 text-blue-400 rounded-lg hover:bg-blue-500/20 border border-blue-500/20"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() =>
+                              item.id &&
+                              handleDeleteRecord(item.id, item.endereco_logico, item.administradores)
+                            }
+                            title="Excluir"
+                            className="p-1.5 bg-rose-500/10 text-rose-400 rounded-lg hover:bg-rose-500/20 border border-rose-500/20"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Modal de Progresso e Erro da Importação */}
       {importModalOpen && (
         <div className="fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
           <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl w-full max-w-xl p-6 space-y-4 shadow-2xl">
@@ -1056,10 +1149,7 @@ export const AdminLocais: React.FC = () => {
 
             <div className="bg-[#070d1d] border border-[#1e293b] rounded-xl p-3 max-h-52 overflow-y-auto font-mono text-[11px] space-y-1">
               {importLogs.map((log, i) => (
-                <div
-                  key={i}
-                  className={log.includes('ERRO:') ? 'text-rose-300' : 'text-slate-300'}
-                >
+                <div key={i} className={log.includes('ERRO:') ? 'text-rose-300' : 'text-slate-300'}>
                   {log}
                 </div>
               ))}
@@ -1109,19 +1199,14 @@ export const AdminLocais: React.FC = () => {
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">TIPO DE LOGIN</label>
-                <input
-                  value={currentRecord.tipo_login || ''}
+                <select
+                  value={currentRecord.tipo_login || 'USUÁRIO PADRÃO'}
                   onChange={(e) => setCurrentRecord({ ...currentRecord, tipo_login: e.target.value })}
                   className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
-                />
-              </div>
-              <div>
-                <label className="text-slate-400 block mb-1">Grupo de Lotação</label>
-                <input
-                  value={currentRecord.grupo_lotacao || ''}
-                  onChange={(e) => setCurrentRecord({ ...currentRecord, grupo_lotacao: e.target.value })}
-                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
-                />
+                >
+                  <option value="USUÁRIO PADRÃO">USUÁRIO PADRÃO</option>
+                  <option value="LOGIN GENÉRICO / GRUPO DE USUÁRIOS">LOGIN GENÉRICO / GRUPO DE USUÁRIOS</option>
+                </select>
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">DEPARTAMENTO</label>
@@ -1155,7 +1240,7 @@ export const AdminLocais: React.FC = () => {
                   className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
                 <label className="text-slate-400 block mb-1">Justificativa / observações</label>
                 <input
                   value={currentRecord.justificativa_obs || ''}
@@ -1193,27 +1278,37 @@ export const AdminLocais: React.FC = () => {
               </button>
             </div>
             <div className="space-y-2 text-xs">
-              {historico.map((h) => (
-                <div
-                  key={h.id}
-                  className="p-3 bg-[#0f172a] border border-[#1e293b] rounded-xl flex items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="font-mono font-bold text-white">{h.endereco_logico}</div>
-                    <div className="text-slate-400">
-                      {h.tipo_acao} • {h.administradores_antigos} → {h.administradores_novos}
+              {historico.map((h) => {
+                const canRevert =
+                  h.tipo_acao !== 'LIMPEZA TOTAL' &&
+                  h.tipo_acao !== 'REVERSÃO' &&
+                  h.endereco_logico !== 'BASE_COMPLETA';
+                return (
+                  <div
+                    key={h.id}
+                    className="p-3 bg-[#0f172a] border border-[#1e293b] rounded-xl flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-mono font-bold text-white">{h.endereco_logico}</div>
+                      <div className="text-slate-400">
+                        {h.tipo_acao} • {h.administradores_antigos} → {h.administradores_novos}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {h.modificado_por} • {h.updated_at ? new Date(h.updated_at).toLocaleString('pt-BR') : ''}
+                      </div>
                     </div>
+                    {canRevert && (
+                      <button
+                        disabled={revertingId === h.id}
+                        onClick={() => handleDesfazerAlteracao(h)}
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 rounded-lg text-white font-medium shrink-0"
+                      >
+                        {revertingId === h.id ? 'Revertendo...' : 'Reverter'}
+                      </button>
+                    )}
                   </div>
-                  {h.tipo_acao !== 'EXCLUSÃO' && h.tipo_acao !== 'LIMPEZA TOTAL' && (
-                    <button
-                      onClick={() => handleDesfazerAlteracao(h)}
-                      className="px-3 py-1.5 bg-indigo-600 rounded-lg text-white font-medium shrink-0"
-                    >
-                      Reverter
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>

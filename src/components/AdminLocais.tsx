@@ -4,7 +4,6 @@ import * as XLSX from 'xlsx';
 import {
   Upload,
   AlertTriangle,
-  CheckCircle,
   Search,
   RefreshCw,
   FileSpreadsheet,
@@ -19,14 +18,21 @@ import {
   Shield,
   Layers,
   Briefcase,
-  RotateCcw
+  RotateCcw,
 } from 'lucide-react';
 
 export interface AdminRecord {
   id?: string;
   endereco_logico: string;
   administradores: string;
+  usuario_login?: string;
+  tipo_login?: string;
+  grupo_lotacao?: string;
   departamento?: string;
+  vinculo_funcional?: string;
+  cargo_original?: string;
+  localizacao_estacao?: string;
+  justificativa_obs?: string;
   setor?: string;
   justificativa?: string;
   alerta?: string | null;
@@ -44,6 +50,47 @@ export interface HistoryItem {
   tipo_acao: string;
 }
 
+function normalizeHeader(h: string): string {
+  return String(h || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function extractSheetRowsWithRealHeader(ws: XLSX.WorkSheet): Record<string, string>[] {
+  const rawMatrix = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, defval: '' });
+  if (!rawMatrix.length) return [];
+
+  let headerRowIdx = 0;
+  for (let i = 0; i < Math.min(rawMatrix.length, 15); i++) {
+    const rowNorm = rawMatrix[i].map((c: any) => normalizeHeader(c));
+    if (
+      rowNorm.some((c) => c.includes('estacao de trabalho') || c.includes('endereco logico')) &&
+      rowNorm.some((c) => c === 'usuario' || c.includes('administradores'))
+    ) {
+      headerRowIdx = i;
+      break;
+    }
+  }
+
+  const headers = rawMatrix[headerRowIdx].map((c: any) => String(c || '').trim());
+  const records: Record<string, string>[] = [];
+
+  for (let r = headerRowIdx + 1; r < rawMatrix.length; r++) {
+    const row = rawMatrix[r];
+    if (!row || row.every((c: any) => String(c ?? '').trim() === '')) continue;
+
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = String(row[idx] ?? '').trim();
+    });
+    records.push(obj);
+  }
+
+  return records;
+}
+
 export const AdminLocais: React.FC = () => {
   const [data, setData] = useState<AdminRecord[]>([]);
   const [historico, setHistorico] = useState<HistoryItem[]>([]);
@@ -55,7 +102,6 @@ export const AdminLocais: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [currentRecord, setCurrentRecord] = useState<Partial<AdminRecord>>({});
   const [isEditing, setIsEditing] = useState<boolean>(false);
-
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState<boolean>(false);
 
   useEffect(() => {
@@ -65,40 +111,40 @@ export const AdminLocais: React.FC = () => {
 
   const contarAdmins = (adminsStr: string): number => {
     if (!adminsStr) return 0;
-    const lista = adminsStr.split(/[\|,]/).map((s) => s.trim()).filter(Boolean);
-    return lista.length;
+    return adminsStr
+      .split(/[|,]/)
+      .map((s) => s.trim())
+      .filter(Boolean).length;
   };
 
-  // CORREÇÃO: fetch nativo com paginação para não travar no supabase-js
   const loadData = async () => {
     setLoading(true);
     try {
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
       const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      if (!supabaseUrl ||!supabaseKey) throw new Error('Credenciais não encontradas');
+      if (!supabaseUrl || !supabaseKey) throw new Error('Credenciais não encontradas');
 
       const headers = {
-        'apikey': supabaseKey,
-        'Authorization': `Bearer ${supabaseKey}`
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
       };
 
       let allData: AdminRecord[] = [];
       let from = 0;
       const pageSize = 1000;
+
       while (true) {
         const res = await fetch(
           `${supabaseUrl}/rest/v1/administradores_locais?select=*&order=endereco_logico.asc&limit=${pageSize}&offset=${from}`,
           { headers }
         );
         if (!res.ok) throw new Error(`Erro HTTP ${res.status}`);
-        const chunk = await res.json();
-        allData = [...allData,...chunk];
-        console.log(`[AdminLocais] Lote ${from}: ${chunk.length} - Total acumulado: ${allData.length}`);
+        const chunk: AdminRecord[] = await res.json();
+        allData = [...allData, ...chunk];
         if (chunk.length < pageSize) break;
         from += pageSize;
       }
 
-      console.log('🏢 Locais carregados:', allData.length, 'EXEMPLO:', allData[0]);
       setData(allData);
     } catch (err: any) {
       console.error(`Erro ao carregar dados: ${err.message}`);
@@ -107,24 +153,29 @@ export const AdminLocais: React.FC = () => {
     }
   };
 
-  // CORREÇÃO: histórico também via fetch nativo para não dar timeout
   const loadHistorico = async () => {
     try {
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
       const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
-      if (!supabaseUrl ||!supabaseKey) { setHistorico([]); return; }
+      if (!supabaseUrl || !supabaseKey) {
+        setHistorico([]);
+        return;
+      }
       const headers = {
-        'apikey': supabaseKey,
-        'Authorization': `Bearer ${supabaseKey}`
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
       };
       const res = await fetch(
-        `${supabaseUrl}/rest/v1/administradores_locais_historico?select=*&order=updated_at.desc&limit=10`,
+        `${supabaseUrl}/rest/v1/administradores_locais_historico?select=*&order=updated_at.desc&limit=20`,
         { headers }
       );
-      if (!res.ok) { setHistorico([]); return; }
+      if (!res.ok) {
+        setHistorico([]);
+        return;
+      }
       const histData = await res.json();
       setHistorico(histData || []);
-    } catch (err) {
+    } catch {
       setHistorico([]);
     }
   };
@@ -138,13 +189,17 @@ export const AdminLocais: React.FC = () => {
     emailLogado?: string
   ) => {
     try {
-      let autorStr = nomeLogado && emailLogado? `${nomeLogado} (${emailLogado})` : (nomeLogado || 'Administrador TI');
+      let autorStr =
+        nomeLogado && emailLogado ? `${nomeLogado} (${emailLogado})` : nomeLogado || 'Administrador TI';
       if (!nomeLogado) {
-        const { data: { user } } = await supabase.auth.getUser();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
         if (user) {
-          const n = user.user_metadata?.name || user.user_metadata?.full_name || user.email || 'Administrador TI';
+          const n =
+            user.user_metadata?.name || user.user_metadata?.full_name || user.email || 'Administrador TI';
           const e = user.email || '';
-          autorStr = e? `${n} (${e})` : n;
+          autorStr = e ? `${n} (${e})` : n;
         }
       }
 
@@ -155,107 +210,126 @@ export const AdminLocais: React.FC = () => {
           administradores_novos: adminsNovos,
           modificado_por: autorStr,
           updated_at: new Date().toISOString(),
-          tipo_acao: acao
-        }
+          tipo_acao: acao,
+        },
       ]);
 
-      if (error) {
-        console.error('Erro ao gravar histórico no Supabase:', error.message, error.details);
-      } else {
-        await loadHistorico();
-      }
+      if (!error) await loadHistorico();
     } catch (err) {
       console.error('Erro crítico ao registrar histórico:', err);
     }
   };
 
-  const topSetores = useMemo(() => {
-    const counts: Record<string, number> = {};
-    data.forEach((item) => {
-      const setor = item.setor || 'Não Definido';
-      counts[setor] = (counts[setor] || 0) + 1;
-    });
-    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  }, [data]);
-
   const topDepartamentos = useMemo(() => {
     const counts: Record<string, number> = {};
     data.forEach((item) => {
-      const dept = item.departamento || 'Não Definido';
+      const dept = (item.departamento || 'Não Definido').trim() || 'Não Definido';
       counts[dept] = (counts[dept] || 0) + 1;
     });
     return Object.entries(counts).sort((a, b) => b[1] - a[1]);
   }, [data]);
 
-  const totalSetoresGeral = useMemo(() => {
-    const uniqueSetores = new Set(data.map((item) => (item.setor || 'Não Definido').trim().toUpperCase()));
-    return uniqueSetores.size;
+  const topGruposLotacao = useMemo(() => {
+    const counts: Record<string, number> = {};
+    data.forEach((item) => {
+      const grp = (item.grupo_lotacao || item.setor || 'Não Definido').trim() || 'Não Definido';
+      counts[grp] = (counts[grp] || 0) + 1;
+    });
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]);
   }, [data]);
 
-  const totalDepartamentosGeral = useMemo(() => {
-    const uniqueDept = new Set(data.map((item) => (item.departamento || 'Não Definido').trim().toUpperCase()));
-    return uniqueDept.size;
-  }, [data]);
+  const totalDepartamentosGeral = useMemo(
+    () => new Set(data.map((i) => (i.departamento || 'Não Definido').trim().toUpperCase())).size,
+    [data]
+  );
+
+  const totalGruposGeral = useMemo(
+    () => new Set(data.map((i) => (i.grupo_lotacao || i.setor || 'Não Definido').trim().toUpperCase())).size,
+    [data]
+  );
+
+  const totalRegistros = data.length;
+  const totalAdminsGeral = useMemo(
+    () => data.reduce((acc, item) => acc + contarAdmins(item.administradores), 0),
+    [data]
+  );
+  const totalAlertas = useMemo(
+    () => data.filter((i) => Boolean(i.alerta && i.alerta.trim().toUpperCase() !== 'OK')).length,
+    [data]
+  );
 
   const handleOpenNewModal = () => {
     setCurrentRecord({
       endereco_logico: '',
       administradores: '',
+      usuario_login: '',
+      tipo_login: '',
+      grupo_lotacao: '',
       departamento: '',
-      setor: '',
-      justificativa: ''
+      vinculo_funcional: '',
+      cargo_original: '',
+      localizacao_estacao: '',
+      justificativa_obs: '',
+      alerta: 'OK',
     });
     setIsEditing(false);
     setIsModalOpen(true);
   };
 
   const handleOpenEditModal = (record: AdminRecord) => {
-    setCurrentRecord(record);
+    setCurrentRecord({ ...record });
     setIsEditing(true);
     setIsModalOpen(true);
   };
 
   const handleSaveRecord = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentRecord.endereco_logico ||!currentRecord.administradores) {
-      alert('Preencha o Endereço Lógico e os Administradores.');
+    if (!currentRecord.endereco_logico || !currentRecord.administradores) {
+      alert('Preencha a Estação de trabalho e os Administradores.');
       return;
     }
 
-    const { data: { user } } = await supabase.auth.getUser();
-    const nomeUsuario = user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    const nomeUsuario =
+      user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
     const emailUsuario = user?.email || '';
-    const modificadoPorStr = emailUsuario? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
+    const modificadoPorStr = emailUsuario ? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
 
     const host = currentRecord.endereco_logico.trim().toUpperCase();
     const adminsNovos = currentRecord.administradores.trim();
 
-    const payload = {
+    const payload: AdminRecord = {
       endereco_logico: host,
       administradores: adminsNovos,
+      usuario_login: currentRecord.usuario_login?.trim() || adminsNovos,
+      tipo_login: currentRecord.tipo_login?.trim() || '',
+      grupo_lotacao: currentRecord.grupo_lotacao?.trim() || '',
       departamento: currentRecord.departamento?.trim() || 'Geral',
-      setor: currentRecord.setor?.trim() || 'Geral',
-      justificativa: currentRecord.justificativa?.trim() || '',
+      vinculo_funcional: currentRecord.vinculo_funcional?.trim() || '',
+      cargo_original: currentRecord.cargo_original?.trim() || '',
+      localizacao_estacao: currentRecord.localizacao_estacao?.trim() || '',
+      justificativa_obs: currentRecord.justificativa_obs?.trim() || '',
+      setor: currentRecord.grupo_lotacao?.trim() || currentRecord.departamento?.trim() || 'Geral',
+      justificativa: currentRecord.justificativa_obs?.trim() || '',
+      alerta: currentRecord.alerta?.trim() || 'OK',
       modificado_por: modificadoPorStr,
-      updated_at: new Date().toISOString()
+      updated_at: new Date().toISOString(),
     };
 
     try {
       if (isEditing && currentRecord.id) {
         const antigo = data.find((i) => i.id === currentRecord.id);
-        const adminsAntigos = antigo? antigo.administradores : '';
-
         const { error } = await supabase
-         .from('administradores_locais')
-         .update(payload)
-         .eq('id', currentRecord.id);
+          .from('administradores_locais')
+          .update(payload)
+          .eq('id', currentRecord.id);
         if (error) throw error;
-
-        await registrarHistorico(host, adminsAntigos, adminsNovos, 'EDIÇÃO', nomeUsuario, emailUsuario);
+        await registrarHistorico(host, antigo?.administradores || '', adminsNovos, 'EDIÇÃO', nomeUsuario, emailUsuario);
       } else {
         const { error } = await supabase.from('administradores_locais').insert([payload]);
         if (error) throw error;
-
         await registrarHistorico(host, '(Nenhum)', adminsNovos, 'CRIAÇÃO', nomeUsuario, emailUsuario);
       }
 
@@ -268,10 +342,12 @@ export const AdminLocais: React.FC = () => {
 
   const handleDeleteRecord = async (id: string, host: string, admins: string) => {
     if (!confirm(`Deseja realmente excluir o registro da estação ${host}?`)) return;
-
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const nomeUsuario = user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const nomeUsuario =
+        user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
       const emailUsuario = user?.email || '';
 
       const { error } = await supabase.from('administradores_locais').delete().eq('id', id);
@@ -285,46 +361,36 @@ export const AdminLocais: React.FC = () => {
   };
 
   const handleDesfazerAlteracao = async (itemHist: HistoryItem) => {
-    if (!confirm(`Deseja reverter a estação ${itemHist.endereco_logico} para o estado anterior?`)) return;
-
+    if (!confirm(`Reverter a estação ${itemHist.endereco_logico}?`)) return;
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      const nomeUsuario = user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      const nomeUsuario =
+        user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
       const emailUsuario = user?.email || '';
-      const modificadoPorStr = emailUsuario? `${nomeUsuario} (${emailUsuario}) (REVERSÃO)` : `${nomeUsuario} (REVERSÃO)`;
+      const modificadoPorStr = emailUsuario
+        ? `${nomeUsuario} (${emailUsuario}) (REVERSÃO)`
+        : `${nomeUsuario} (REVERSÃO)`;
 
       const existente = data.find(
         (i) => i.endereco_logico.toUpperCase() === itemHist.endereco_logico.toUpperCase()
       );
-
-      if (itemHist.tipo_acao === 'EXCLUSÃO' || itemHist.administradores_antigos === '(Excluído)') {
-        alert('Este item foi excluído. Recrie-o manualmente ou insira os dados anteriores.');
+      if (!existente?.id) {
+        alert('Estação não encontrada na base atual para reversão.');
         return;
       }
 
-      const payload = {
-        administradores: itemHist.administradores_antigos,
-        modificado_por: modificadoPorStr,
-        updated_at: new Date().toISOString()
-      };
-
-      if (existente && existente.id) {
-        const { error } = await supabase
-         .from('administradores_locais')
-         .update(payload)
-         .eq('id', existente.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('administradores_locais').insert([
-          {
-            endereco_logico: itemHist.endereco_logico,
-           ...payload,
-            departamento: 'Geral',
-            setor: 'Geral'
-          }
-        ]);
-        if (error) throw error;
-      }
+      const { error } = await supabase
+        .from('administradores_locais')
+        .update({
+          administradores: itemHist.administradores_antigos,
+          usuario_login: itemHist.administradores_antigos,
+          modificado_por: modificadoPorStr,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', existente.id);
+      if (error) throw error;
 
       await registrarHistorico(
         itemHist.endereco_logico,
@@ -334,8 +400,6 @@ export const AdminLocais: React.FC = () => {
         nomeUsuario,
         emailUsuario
       );
-
-      alert(`Alteração desfeita com sucesso para a estação ${itemHist.endereco_logico}!`);
       setIsHistoryModalOpen(false);
       loadData();
     } catch (err: any) {
@@ -351,80 +415,120 @@ export const AdminLocais: React.FC = () => {
     const reader = new FileReader();
     reader.onload = async (evt) => {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
-        const nomeUsuario = user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        const nomeUsuario =
+          user?.user_metadata?.name || user?.user_metadata?.full_name || user?.email || 'Administrador TI';
         const emailUsuario = user?.email || '';
-        const modificadoPorStr = emailUsuario? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
+        const modificadoPorStr = emailUsuario ? `${nomeUsuario} (${emailUsuario})` : nomeUsuario;
 
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const wsname = wb.SheetNames[0];
-        const ws = wb.Sheets[wsname];
-        const importedRows: any[] = XLSX.utils.sheet_to_json(ws);
+        const buffer = evt.target?.result;
+        const wb = XLSX.read(buffer, { type: 'array' });
+        const ws = wb.Sheets['Base_Completa'] || wb.Sheets[wb.SheetNames[0]];
+        const importedRows = extractSheetRowsWithRealHeader(ws);
 
-        const currentMap = new Map(
-          data.map((item) => [item.endereco_logico.toString().trim().toUpperCase(), item])
-        );
-
-        const payloadToUpsert: any[] = [];
-        let added = 0;
-        let updated = 0;
+        const agrupado = new Map<string, AdminRecord>();
 
         for (const row of importedRows) {
           const host = (
-            row['ENDEREÇO LÓGICO'] || row.ENDERECO_LOGICO || row.Host || row.HOSTNAME || ''
-          )
-           .toString()
-           .trim()
-           .toUpperCase();
-
-          const admins = (
-            row['ADMINISTRADORES LOCAIS'] ||
-            row.ADMINISTRADORES_LOCAIS ||
-            row.ADMINISTRADORES ||
-            row.Admins ||
+            row['Estação de trabalho'] ||
+            row['ESTAÇÃO DE TRABALHO'] ||
+            row['ENDEREÇO LÓGICO'] ||
             ''
           )
-           .toString()
-           .trim();
-
+            .trim()
+            .toUpperCase();
           if (!host) continue;
 
+          const usuario = (row['Usuário'] || row['ADMINISTRADORES LOCAIS'] || '').trim();
+          const tipoLogin = (row['TIPO DE LOGIN'] || '').trim();
+          const grupoLotacao = (row['Grupo de Lotação (Fórmula Automática)'] || '').trim();
+          const departamento = (row['Departamento'] || row['DEPARTAMENTO'] || '').trim();
+          const vinculoFuncional = (row['Vínculo Funcional (Fórmula Automática)'] || '').trim();
+          const cargoOriginal = (row['Cargo Original'] || '').trim();
+          const localizacaoEstacao = (row['Localização da estação'] || '').trim();
+          const justificativaObs = (row['Justificativa/observações'] || '').trim();
+
+          const atual = agrupado.get(host);
+          if (!atual) {
+            agrupado.set(host, {
+              endereco_logico: host,
+              administradores: usuario,
+              usuario_login: usuario,
+              tipo_login: tipoLogin,
+              grupo_lotacao: grupoLotacao,
+              departamento: departamento || 'Geral',
+              vinculo_funcional: vinculoFuncional,
+              cargo_original: cargoOriginal,
+              localizacao_estacao: localizacaoEstacao,
+              justificativa_obs: justificativaObs,
+              setor: grupoLotacao || departamento || 'Geral',
+              justificativa: justificativaObs,
+              alerta: 'OK',
+              modificado_por: modificadoPorStr,
+              updated_at: new Date().toISOString(),
+            });
+          } else {
+            const listaAdmins = Array.from(
+              new Set(
+                `${atual.administradores} | ${usuario}`
+                  .split('|')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              )
+            );
+            atual.administradores = listaAdmins.join(' | ');
+            atual.usuario_login = atual.administradores;
+            if (justificativaObs && !atual.justificativa_obs?.includes(justificativaObs)) {
+              atual.justificativa_obs = [atual.justificativa_obs, justificativaObs].filter(Boolean).join(' | ');
+            }
+          }
+        }
+
+        const currentMap = new Map(
+          data.map((item) => [item.endereco_logico.trim().toUpperCase(), item])
+        );
+
+        const payloadToUpsert: AdminRecord[] = [];
+        let added = 0;
+        let updated = 0;
+
+        for (const [host, rec] of agrupado.entries()) {
           const existing = currentMap.get(host);
           if (!existing) {
             added++;
-            payloadToUpsert.push({
-              endereco_logico: host,
-              administradores: admins,
-              alerta: 'Revisar permissionamento',
-              justificativa: '[NOVO DISPOSITIVO] Importado via planilha',
-              modificado_por: modificadoPorStr,
-              updated_at: new Date().toISOString()
-            });
-            await registrarHistorico(host, '(Nenhum)', admins, 'IMPORTAÇÃO (NOVO)', nomeUsuario, emailUsuario);
+            payloadToUpsert.push(rec);
+            await registrarHistorico(host, '(Nenhum)', rec.administradores, 'IMPORTAÇÃO (NOVO)', nomeUsuario, emailUsuario);
           } else {
             updated++;
             payloadToUpsert.push({
+              ...rec,
               id: existing.id,
-              endereco_logico: host,
-              administradores: admins,
-              alerta: existing.alerta || null,
-              modificado_por: modificadoPorStr,
-              updated_at: new Date().toISOString()
+              alerta: existing.alerta || 'OK',
             });
-            if (existing.administradores!== admins) {
-              await registrarHistorico(host, existing.administradores, admins, 'IMPORTAÇÃO (ATUALIZAÇÃO)', nomeUsuario, emailUsuario);
+            if (existing.administradores !== rec.administradores) {
+              await registrarHistorico(
+                host,
+                existing.administradores,
+                rec.administradores,
+                'IMPORTAÇÃO (ATUALIZAÇÃO)',
+                nomeUsuario,
+                emailUsuario
+              );
             }
           }
         }
 
         for (let i = 0; i < payloadToUpsert.length; i += 300) {
           const chunk = payloadToUpsert.slice(i, i + 300);
-          const { error } = await supabase.from('administradores_locais').upsert(chunk);
+          const { error } = await supabase
+            .from('administradores_locais')
+            .upsert(chunk, { onConflict: 'endereco_logico' });
           if (error) throw error;
         }
 
-        alert(`Importação concluída! Atualizados: ${updated} | Novos: ${added}`);
+        alert(`Importação concluída! Estações atualizadas: ${updated} | Novas: ${added}`);
         loadData();
       } catch (err: any) {
         alert(`Erro na importação: ${err.message}`);
@@ -433,20 +537,29 @@ export const AdminLocais: React.FC = () => {
         if (e.target) e.target.value = '';
       }
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
   };
 
+  // Exportação no novo modelo: mantém QTD ADMINS, DEPARTAMENTO, ALERTAS, MODIFICADO POR, ÚLTIMA ATUALIZAÇÃO + todos os campos da base atualizada
   const exportarBaseCompletaExcel = () => {
     if (data.length === 0) return alert('Sem dados para exportar.');
+
     const dataToExport = data.map((item) => ({
-      'ESTAÇÃO DE TRABALHO': item.endereco_logico,
+      'Estação de trabalho': item.endereco_logico,
       'QTD ADMINS': contarAdmins(item.administradores),
-      'ADMINISTRADORES LOCAIS': item.administradores,
+      'Usuário': item.administradores,
+      'TIPO DE LOGIN': item.tipo_login || '',
+      'Grupo de Lotação (Fórmula Automática)': item.grupo_lotacao || item.setor || '',
       'DEPARTAMENTO': item.departamento || '',
-      'SETOR': item.setor || '',
+      'Vínculo Funcional (Fórmula Automática)': item.vinculo_funcional || '',
+      'Cargo Original': item.cargo_original || '',
+      'Localização da estação': item.localizacao_estacao || '',
+      'Justificativa/observações': item.justificativa_obs || item.justificativa || '',
       'ALERTAS': item.alerta || 'OK',
       'MODIFICADO POR': item.modificado_por || '',
-      'ÚLTIMA ATUALIZAÇÃO': item.updated_at? new Date(item.updated_at).toLocaleString('pt-BR') : ''
+      'ÚLTIMA ATUALIZAÇÃO': item.updated_at
+        ? new Date(item.updated_at).toLocaleString('pt-BR')
+        : '',
     }));
 
     const ws = XLSX.utils.json_to_sheet(dataToExport);
@@ -456,25 +569,25 @@ export const AdminLocais: React.FC = () => {
   };
 
   const filteredData = useMemo(() => {
-    const searchLower = search.toLowerCase().trim();
+    const q = search.toLowerCase().trim();
     return data.filter((item) => {
       const matchesSearch =
-       !searchLower ||
-        item.endereco_logico.toLowerCase().includes(searchLower) ||
-        item.administradores.toLowerCase().includes(searchLower) ||
-        (item.departamento && item.departamento.toLowerCase().includes(searchLower)) ||
-        (item.setor && item.setor.toLowerCase().includes(searchLower));
+        !q ||
+        item.endereco_logico.toLowerCase().includes(q) ||
+        (item.administradores || '').toLowerCase().includes(q) ||
+        (item.tipo_login || '').toLowerCase().includes(q) ||
+        (item.grupo_lotacao || '').toLowerCase().includes(q) ||
+        (item.departamento || '').toLowerCase().includes(q) ||
+        (item.vinculo_funcional || '').toLowerCase().includes(q) ||
+        (item.cargo_original || '').toLowerCase().includes(q) ||
+        (item.localizacao_estacao || '').toLowerCase().includes(q) ||
+        (item.justificativa_obs || '').toLowerCase().includes(q);
 
-      const matchesAlerta =!filterAlerta || item.alerta === 'Revisar permissionamento';
+      const matchesAlerta =
+        !filterAlerta || Boolean(item.alerta && item.alerta.trim().toUpperCase() !== 'OK');
       return matchesSearch && matchesAlerta;
     });
   }, [data, search, filterAlerta]);
-
-  const totalRegistros = data.length;
-  const totalAlertas = data.filter((i) => i.alerta === 'Revisar permissionamento').length;
-  const totalAdminsGeral = useMemo(() => {
-    return data.reduce((acc, item) => acc + contarAdmins(item.administradores), 0);
-  }, [data]);
 
   return (
     <div className="space-y-6 font-sans text-slate-100">
@@ -492,7 +605,7 @@ export const AdminLocais: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={() => setIsHistoryModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 bg-indigo-600/85 text-white rounded-lg hover:bg-indigo-600 transition-colors shadow-sm text-sm font-medium border border-indigo-500/30"
+            className="flex items-center gap-2 px-4 py-2 bg-indigo-600/85 text-white rounded-lg hover:bg-indigo-600 text-sm font-medium border border-indigo-500/30"
           >
             <RotateCcw className="w-4 h-4" />
             Desfazer Alteração
@@ -500,139 +613,105 @@ export const AdminLocais: React.FC = () => {
 
           <button
             onClick={handleOpenNewModal}
-            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-500 transition-colors shadow-sm text-sm font-medium"
+            className="flex items-center gap-2 px-4 py-2 bg-emerald-600 text-white rounded-lg hover:bg-emerald-500 text-sm font-medium"
           >
             <Plus className="w-4 h-4" />
             Novo Cadastro
           </button>
 
-          <label className={`flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 cursor-pointer transition-colors shadow-sm text-sm font-medium ${importing? 'opacity-50' : ''}`}>
+          <label
+            className={`flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-500 cursor-pointer text-sm font-medium ${
+              importing ? 'opacity-50' : ''
+            }`}
+          >
             <Upload className="w-4 h-4" />
-            {importing? 'Importando...' : 'Importar Planilha'}
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={handleFileUpload} disabled={importing} className="hidden" />
+            {importing ? 'Importando...' : 'Importar Planilha'}
+            <input
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileUpload}
+              disabled={importing}
+              className="hidden"
+            />
           </label>
 
           <button
             onClick={exportarBaseCompletaExcel}
-            className="flex items-center gap-2 px-4 py-2 bg-[#1e293b] border border-slate-700 text-slate-200 rounded-lg hover:bg-[#334155] transition-colors shadow-sm text-sm font-medium"
+            className="flex items-center gap-2 px-4 py-2 bg-[#1e293b] border border-slate-700 text-slate-200 rounded-lg hover:bg-[#334155] text-sm font-medium"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
             Exportar Base (.xlsx)
           </button>
 
-          <button onClick={loadData} title="Recarregar" className="p-2 bg-[#0f172a] border border-[#1e293b] rounded-lg text-slate-300 hover:bg-[#1e293b]">
-            <RefreshCw className={`w-4 h-4 ${loading? 'animate-spin' : ''}`} />
+          <button
+            onClick={loadData}
+            title="Recarregar"
+            className="p-2 bg-[#0f172a] border border-[#1e293b] rounded-lg text-slate-300 hover:bg-[#1e293b]"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </header>
 
-      {/* Cards Superiores */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg relative overflow-hidden flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Estações</p>
-            <p className="text-3xl font-extrabold text-white mt-1">{totalRegistros}</p>
-          </div>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
+          <p className="text-xs font-semibold text-slate-400 uppercase">Estações</p>
+          <p className="text-3xl font-extrabold text-white mt-1">{totalRegistros}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Total cadastradas</span>
-            <div className="w-8 h-8 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-              <Database className="w-4 h-4" />
-            </div>
+            <Database className="w-4 h-4 text-blue-400" />
           </div>
         </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg relative overflow-hidden flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Administradores</p>
-            <p className="text-3xl font-extrabold text-blue-400 mt-1">{totalAdminsGeral}</p>
-          </div>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
+          <p className="text-xs font-semibold text-slate-400 uppercase">QTD ADMINS</p>
+          <p className="text-3xl font-extrabold text-blue-400 mt-1">{totalAdminsGeral}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Atribuídos nas estações</span>
-            <div className="w-8 h-8 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-              <Shield className="w-4 h-4" />
-            </div>
+            <Shield className="w-4 h-4 text-blue-400" />
           </div>
         </div>
 
         <div
           onClick={() => setFilterAlerta(!filterAlerta)}
-          className={`p-5 rounded-2xl border cursor-pointer transition-all shadow-lg relative overflow-hidden flex flex-col justify-between ${filterAlerta? 'bg-[#0b1329] border-amber-500 ring-2 ring-amber-500/30' : 'bg-[#0b1329] border-[#1e293b] hover:border-amber-500/40'}`}
+          className={`p-5 rounded-2xl border cursor-pointer transition-all shadow-lg ${
+            filterAlerta
+              ? 'bg-[#0b1329] border-amber-500 ring-2 ring-amber-500/30'
+              : 'bg-[#0b1329] border-[#1e293b] hover:border-amber-500/40'
+          }`}
         >
-          <div>
-            <p className="text-xs font-semibold text-amber-400 uppercase tracking-wider">Alertas</p>
-            <p className="text-3xl font-extrabold text-amber-400 mt-1">{totalAlertas}</p>
-          </div>
+          <p className="text-xs font-semibold text-amber-400 uppercase">ALERTAS</p>
+          <p className="text-3xl font-extrabold text-amber-400 mt-1">{totalAlertas}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Revisar permissão</span>
-            <div className="w-8 h-8 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-              <AlertTriangle className="w-4 h-4" />
-            </div>
+            <AlertTriangle className="w-4 h-4 text-amber-400" />
           </div>
         </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg relative overflow-hidden flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total de Setores</p>
-            <p className="text-3xl font-extrabold text-white mt-1">{totalSetoresGeral}</p>
-          </div>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
+          <p className="text-xs font-semibold text-slate-400 uppercase">DEPARTAMENTO</p>
+          <p className="text-3xl font-extrabold text-white mt-1">{totalDepartamentosGeral}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Total cadastrados</span>
-            <div className="w-8 h-8 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400">
-              <Layers className="w-4 h-4" />
-            </div>
+            <Briefcase className="w-4 h-4 text-emerald-400" />
           </div>
         </div>
 
-        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg relative overflow-hidden flex flex-col justify-between">
-          <div>
-            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Total Departamentos</p>
-            <p className="text-3xl font-extrabold text-white mt-1">{totalDepartamentosGeral}</p>
-          </div>
+        <div className="bg-[#0b1329] border border-[#1e293b] p-5 rounded-2xl shadow-lg">
+          <p className="text-xs font-semibold text-slate-400 uppercase">Grupos de Lotação</p>
+          <p className="text-3xl font-extrabold text-white mt-1">{totalGruposGeral}</p>
           <div className="mt-4 flex items-center justify-between text-xs text-slate-400 pt-3 border-t border-[#1e293b]">
             <span>Total cadastrados</span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-              <Briefcase className="w-4 h-4" />
-            </div>
+            <Layers className="w-4 h-4 text-purple-400" />
           </div>
         </div>
       </div>
 
-      {/* Gráficos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl relative space-y-4">
+        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl space-y-4">
           <div className="flex items-center gap-3">
-            <div className="relative flex items-center justify-center w-8 h-8 rounded-full border border-blue-400 shadow-[0_0_12px_rgba(59,130,246,0.8)] animate-[spin_6s_linear_infinite]">
-              <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-cyan-400 animate-pulse"></div>
-              <BarChart3 className="w-4 h-4 text-blue-400" />
-            </div>
-            <h2 className="text-base font-bold text-white tracking-wide">Top 10 Setores com Mais Estações</h2>
-          </div>
-          <div className="space-y-3 pt-2">
-            {topSetores.slice(0, 10).map(([setor, count], idx) => {
-              const maxVal = topSetores[0]?.[1] || 1;
-              const pct = Math.round((count / maxVal) * 100);
-              return (
-                <div key={setor} className="space-y-1">
-                  <div className="flex justify-between text-xs font-medium text-slate-300">
-                    <span>{idx + 1}. {setor}</span>
-                    <span className="font-bold text-blue-400">{count} est.</span>
-                  </div>
-                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
-                    <div className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-400 shadow-[0_0_8px_rgba(59,130,246,0.6)] transition-all duration-500" style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl relative space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="relative flex items-center justify-center w-8 h-8 rounded-full border border-purple-400 shadow-[0_0_12px_rgba(168,85,247,0.8)] animate-[spin_6s_linear_infinite]">
-              <div className="absolute inset-0 rounded-full border-2 border-transparent border-t-pink-400 animate-pulse"></div>
-              <BarChart3 className="w-4 h-4 text-purple-400" />
-            </div>
-            <h2 className="text-base font-bold text-white tracking-wide">Top 10 Departamentos</h2>
+            <BarChart3 className="w-5 h-5 text-blue-400" />
+            <h2 className="text-base font-bold text-white">Top 10 Departamentos</h2>
           </div>
           <div className="space-y-3 pt-2">
             {topDepartamentos.slice(0, 10).map(([dept, count], idx) => {
@@ -641,11 +720,45 @@ export const AdminLocais: React.FC = () => {
               return (
                 <div key={dept} className="space-y-1">
                   <div className="flex justify-between text-xs font-medium text-slate-300">
-                    <span>{idx + 1}. {dept}</span>
+                    <span>
+                      {idx + 1}. {dept}
+                    </span>
+                    <span className="font-bold text-blue-400">{count} est.</span>
+                  </div>
+                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-blue-600 to-cyan-400"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bg-[#0b1329] p-6 rounded-2xl border border-[#1e293b] shadow-xl space-y-4">
+          <div className="flex items-center gap-3">
+            <BarChart3 className="w-5 h-5 text-purple-400" />
+            <h2 className="text-base font-bold text-white">Top 10 Grupos de Lotação</h2>
+          </div>
+          <div className="space-y-3 pt-2">
+            {topGruposLotacao.slice(0, 10).map(([grp, count], idx) => {
+              const maxVal = topGruposLotacao[0]?.[1] || 1;
+              const pct = Math.round((count / maxVal) * 100);
+              return (
+                <div key={grp} className="space-y-1">
+                  <div className="flex justify-between text-xs font-medium text-slate-300">
+                    <span>
+                      {idx + 1}. {grp}
+                    </span>
                     <span className="font-bold text-purple-400">{count} est.</span>
                   </div>
-                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5 border border-slate-700/50">
-                    <div className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-purple-500 to-pink-500 shadow-[0_0_8px_rgba(168,85,247,0.6)] transition-all duration-500" style={{ width: `${pct}%` }} />
+                  <div className="w-full bg-[#1e293b] h-2.5 rounded-full overflow-hidden p-0.5">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-indigo-600 via-purple-500 to-pink-500"
+                      style={{ width: `${pct}%` }}
+                    />
                   </div>
                 </div>
               );
@@ -659,7 +772,7 @@ export const AdminLocais: React.FC = () => {
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
-            placeholder="Buscar por Estação, Administrador, Setor..."
+            placeholder="Buscar por estação, usuário, login, departamento, cargo..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full pl-9 pr-4 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -667,206 +780,245 @@ export const AdminLocais: React.FC = () => {
         </div>
       </div>
 
-      {/* Tabela com cabeçalho fixo (sticky) */}
       <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl shadow-xl overflow-hidden">
-        <div className="max-h-[600px] overflow-y-auto relative">
-          <table className="w-full text-left text-sm border-collapse">
+        <div className="max-h-[600px] overflow-auto relative">
+          <table className="w-full text-left text-sm border-collapse min-w-[1280px]">
             <thead className="bg-[#0f172a] text-slate-400 font-semibold uppercase text-xs tracking-wider sticky top-0 z-20 shadow-md">
-              <tr className="border-b border-[#1e293b] bg-[#0f172a]">
-                <th className="p-4 bg-[#0f172a]">Estação de Trabalho</th>
-                <th className="p-4 text-center bg-[#0f172a]">Qtd Admins</th>
-                <th className="p-4 bg-[#0f172a]">Quem são os Administradores</th>
-                <th className="p-4 bg-[#0f172a]">Setor / Depto</th>
-                <th className="p-4 bg-[#0f172a]">Modificado Por</th>
-                <th className="p-4 text-center bg-[#0f172a]">Ações</th>
+              <tr className="border-b border-[#1e293b]">
+                <th className="p-4">Estação de trabalho</th>
+                <th className="p-4 text-center">QTD ADMINS</th>
+                <th className="p-4">Usuário</th>
+                <th className="p-4">TIPO DE LOGIN</th>
+                <th className="p-4">Grupo de Lotação</th>
+                <th className="p-4">DEPARTAMENTO</th>
+                <th className="p-4">Vínculo Funcional</th>
+                <th className="p-4">Cargo Original</th>
+                <th className="p-4">Localização</th>
+                <th className="p-4">Justificativa / Obs.</th>
+                <th className="p-4">ALERTAS</th>
+                <th className="p-4">MODIFICADO POR / ÚLTIMA ATUALIZAÇÃO</th>
+                <th className="p-4 text-center">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1e293b]">
-              {loading? (
-                <tr><td colSpan={6} className="p-8 text-center text-slate-400">Carregando dados...</td></tr>
-              ) : filteredData.length === 0? (
-                <tr><td colSpan={6} className="p-8 text-center text-slate-400">Nenhum registro encontrado.</td></tr>
+              {loading ? (
+                <tr>
+                  <td colSpan={13} className="p-8 text-center text-slate-400">
+                    Carregando dados...
+                  </td>
+                </tr>
+              ) : filteredData.length === 0 ? (
+                <tr>
+                  <td colSpan={13} className="p-8 text-center text-slate-400">
+                    Nenhum registro encontrado.
+                  </td>
+                </tr>
               ) : (
-                filteredData.map((item) => {
-                  const qtdAdminsReal = contarAdmins(item.administradores);
-                  return (
-                    <tr key={item.id || item.endereco_logico} className="hover:bg-[#111c38] transition-colors">
-                      <td className="p-4 font-mono font-bold text-white">{item.endereco_logico}</td>
-                      <td className="p-4 text-center font-bold text-blue-400">{qtdAdminsReal}</td>
-                      <td className="p-4 text-slate-300 max-w-xs break-words">{item.administradores}</td>
-                      <td className="p-4 text-xs text-slate-400">
-                        <span className="font-semibold text-slate-200 block">{item.setor || 'Geral'}</span>
-                        <span className="text-slate-500">{item.departamento || 'Geral'}</span>
-                      </td>
-                      <td className="p-4 text-xs text-slate-400">
-                        {(() => {
-                          const modPor = item.modificado_por || 'Sistema';
-                          const parts = modPor.split(/[-–()]+/);
-                          const nome = parts[0]?.trim() || modPor;
-                          const email = parts[1]?.trim() || (parts.length > 2? parts[2]?.trim() : '');
-
-                          return (
-                            <div>
-                              <div className="flex items-center gap-1 font-medium text-slate-200">
-                                <User className="w-3 h-3 text-blue-400" />
-                                {nome}
-                              </div>
-                              {email && (
-                                <div className="text-[11px] text-slate-400 mt-0.5 font-mono">
-                                  {email.includes('@')? email : `@${email}`}
-                                </div>
-                              )}
-                              <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-1">
-                                <Clock className="w-3 h-3" />
-                                {item.updated_at? new Date(item.updated_at).toLocaleString('pt-BR') : '-'}
-                              </div>
-                            </div>
-                          );
-                        })()}
-                      </td>
-                      <td className="p-4 text-center">
-                        <div className="flex items-center justify-center gap-2">
-                          <button onClick={() => handleOpenEditModal(item)} title="Editar" className="p-1.5 bg-blue-500/10 text-blue-400 rounded-lg hover:bg-blue-500/20 border border-blue-500/20">
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button onClick={() => item.id && handleDeleteRecord(item.id, item.endereco_logico, item.administradores)} title="Excluir" className="p-1.5 bg-rose-500/10 text-rose-400 rounded-lg hover:bg-rose-500/20 border border-rose-500/20">
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
+                filteredData.map((item) => (
+                  <tr key={item.id || item.endereco_logico} className="hover:bg-[#111c38] transition-colors">
+                    <td className="p-4 font-mono font-bold text-white">{item.endereco_logico}</td>
+                    <td className="p-4 text-center font-bold text-blue-400">
+                      {contarAdmins(item.administradores)}
+                    </td>
+                    <td className="p-4 text-slate-200 max-w-xs break-words">{item.administradores}</td>
+                    <td className="p-4 text-xs text-slate-300">{item.tipo_login || '-'}</td>
+                    <td className="p-4 text-xs text-slate-300">{item.grupo_lotacao || item.setor || '-'}</td>
+                    <td className="p-4 text-xs font-semibold text-slate-200">{item.departamento || '-'}</td>
+                    <td className="p-4 text-xs text-slate-300">{item.vinculo_funcional || '-'}</td>
+                    <td className="p-4 text-xs text-slate-300">{item.cargo_original || '-'}</td>
+                    <td className="p-4 text-xs text-slate-300">{item.localizacao_estacao || '-'}</td>
+                    <td className="p-4 text-xs text-slate-300 max-w-xs break-words">
+                      {item.justificativa_obs || item.justificativa || '-'}
+                    </td>
+                    <td className="p-4 text-xs">
+                      <span
+                        className={`px-2 py-0.5 rounded border ${
+                          (item.alerta || 'OK').toUpperCase() === 'OK'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {item.alerta || 'OK'}
+                      </span>
+                    </td>
+                    <td className="p-4 text-xs text-slate-400">
+                      <div className="flex items-center gap-1 font-medium text-slate-200">
+                        <User className="w-3 h-3 text-blue-400" />
+                        {item.modificado_por || 'Sistema'}
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-slate-500 mt-1">
+                        <Clock className="w-3 h-3" />
+                        {item.updated_at ? new Date(item.updated_at).toLocaleString('pt-BR') : '-'}
+                      </div>
+                    </td>
+                    <td className="p-4 text-center">
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={() => handleOpenEditModal(item)}
+                          title="Editar"
+                          className="p-1.5 bg-blue-500/10 text-blue-400 rounded-lg hover:bg-blue-500/20 border border-blue-500/20"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            item.id &&
+                            handleDeleteRecord(item.id, item.endereco_logico, item.administradores)
+                          }
+                          title="Excluir"
+                          className="p-1.5 bg-rose-500/10 text-rose-400 rounded-lg hover:bg-rose-500/20 border border-rose-500/20"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {/* Modal Histórico / Desfazer Alteração */}
-      {isHistoryModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#0b1329] rounded-2xl shadow-2xl max-w-3xl w-full overflow-hidden border border-[#1e293b] text-slate-100">
-            <div className="flex items-center justify-between p-5 border-b border-[#1e293b] bg-[#0f172a]">
-              <div className="flex items-center gap-2">
-                <RotateCcw className="w-5 h-5 text-indigo-400" />
-                <h3 className="text-lg font-bold text-white">Histórico de Alterações (Últimas 10)</h3>
+      {isModalOpen && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl w-full max-w-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#1e293b] pb-3">
+              <h3 className="text-base font-bold text-white">
+                {isEditing ? 'Editar Estação' : 'Novo Cadastro'}
+              </h3>
+              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveRecord} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="text-slate-400 block mb-1">Estação de trabalho</label>
+                <input
+                  value={currentRecord.endereco_logico || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, endereco_logico: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
               </div>
-              <button onClick={() => setIsHistoryModalOpen(false)} className="text-slate-400 hover:text-white"><X className="w-5 h-5" /></button>
-            </div>
-            <div className="p-6 max-h-[70vh] overflow-y-auto space-y-3">
-              <p className="text-xs text-slate-400 mb-2">Selecione abaixo a alteração que deseja reverter (desfazer):</p>
-              {historico.length === 0? (
-                <p className="text-center text-slate-400 py-8">Nenhum histórico recente registrado.</p>
-              ) : (
-                historico.map((hist) => (
-                  <div key={hist.id} className="bg-[#0f172a] border border-[#1e293b] p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-indigo-500/50 transition-colors">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-white bg-blue-500/10 px-2 py-0.5 rounded text-xs border border-blue-500/20">{hist.endereco_logico}</span>
-                        <span className="text-xs font-semibold px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">{hist.tipo_acao || 'ALTERAÇÃO'}</span>
-                        <span className="text-xs text-slate-400 flex items-center gap-1"><Clock className="w-3 h-3" /> {new Date(hist.updated_at).toLocaleString('pt-BR')}</span>
-                      </div>
-                      <p className="text-xs text-slate-300"><strong>Modificado por:</strong> {hist.modificado_por}</p>
-                      <div className="text-xs text-slate-400 grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-800">
-                        <div><span className="text-rose-400 font-semibold">Anterior:</span> {hist.administradores_antigos}</div>
-                        <div><span className="text-emerald-400 font-semibold">Novo:</span> {hist.administradores_novos}</div>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleDesfazerAlteracao(hist)}
-                      className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition-colors shadow-sm whitespace-nowrap self-end sm:self-center"
-                    >
-                      Desfazer esta
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-            <div className="p-4 border-t border-[#1e293b] bg-[#0f172a] flex justify-end">
-              <button onClick={() => setIsHistoryModalOpen(false)} className="px-4 py-2 bg-[#1e293b] text-slate-300 hover:bg-[#334155] rounded-xl text-xs font-medium">Fechar</button>
-            </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Usuário / Administradores</label>
+                <input
+                  value={currentRecord.administradores || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, administradores: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">TIPO DE LOGIN</label>
+                <input
+                  value={currentRecord.tipo_login || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, tipo_login: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Grupo de Lotação</label>
+                <input
+                  value={currentRecord.grupo_lotacao || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, grupo_lotacao: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">DEPARTAMENTO</label>
+                <input
+                  value={currentRecord.departamento || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, departamento: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Vínculo Funcional</label>
+                <input
+                  value={currentRecord.vinculo_funcional || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, vinculo_funcional: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Cargo Original</label>
+                <input
+                  value={currentRecord.cargo_original || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, cargo_original: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1">Localização da estação</label>
+                <input
+                  value={currentRecord.localizacao_estacao || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, localizacao_estacao: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-slate-400 block mb-1">Justificativa / observações</label>
+                <input
+                  value={currentRecord.justificativa_obs || ''}
+                  onChange={(e) => setCurrentRecord({ ...currentRecord, justificativa_obs: e.target.value })}
+                  className="w-full h-9 px-3 bg-[#0f172a] border border-[#1e293b] rounded-lg text-white"
+                />
+              </div>
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsModalOpen(false)}
+                  className="px-4 py-2 bg-slate-800 rounded-lg text-slate-200"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-emerald-600 rounded-lg text-white font-semibold"
+                >
+                  Salvar
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
 
-      {/* Modal Cadastro / Edição */}
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-[#0b1329] rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-[#1e293b] text-slate-100">
-            <div className="flex items-center justify-between p-5 border-b border-[#1e293b] bg-[#0f172a]">
-              <h3 className="text-lg font-bold text-white">{isEditing? 'Editar Estação e Administradores' : 'Novo Cadastro de Estação'}</h3>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-white"><X className="w-5 h-5" /></button>
+      {isHistoryModalOpen && (
+        <div className="fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+          <div className="bg-[#0b1329] border border-[#1e293b] rounded-2xl w-full max-w-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#1e293b] pb-3">
+              <h3 className="text-base font-bold text-white">Histórico de Alterações</h3>
+              <button onClick={() => setIsHistoryModalOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
             </div>
-            <form onSubmit={handleSaveRecord} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Endereço Lógico (Hostname/Estação)</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="EX: ST01234"
-                  value={currentRecord.endereco_logico || ''}
-                  onChange={(e) => setCurrentRecord({...currentRecord, endereco_logico: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm uppercase font-mono text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Administradores Locais (separados por vírgula ou |)</label>
-                <textarea
-                  required
-                  rows={3}
-                  placeholder="usuario1 | usuario2 | Administrator"
-                  value={currentRecord.administradores || ''}
-                  onChange={(e) => setCurrentRecord({...currentRecord, administradores: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Departamento</label>
-                  <input
-                    type="text"
-                    placeholder="Ex: STI"
-                    value={currentRecord.departamento || ''}
-                    onChange={(e) => setCurrentRecord({...currentRecord, departamento: e.target.value })}
-                    className="w-full px-3 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+            <div className="space-y-2 text-xs">
+              {historico.map((h) => (
+                <div
+                  key={h.id}
+                  className="p-3 bg-[#0f172a] border border-[#1e293b] rounded-xl flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="font-mono font-bold text-white">{h.endereco_logico}</div>
+                    <div className="text-slate-400">
+                      {h.tipo_acao} • {h.administradores_antigos} → {h.administradores_novos}
+                    </div>
+                  </div>
+                  {h.tipo_acao !== 'EXCLUSÃO' && (
+                    <button
+                      onClick={() => handleDesfazerAlteracao(h)}
+                      className="px-3 py-1.5 bg-indigo-600 rounded-lg text-white font-medium shrink-0"
+                    >
+                      Reverter
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Setor</label>
-                  <input
-                    type="text"
-                    placeholder="Ex: Suporte"
-                    value={currentRecord.setor || ''}
-                    onChange={(e) => setCurrentRecord({...currentRecord, setor: e.target.value })}
-                    className="w-full px-3 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 uppercase mb-1">Justificativa / Observações</label>
-                <input
-                  type="text"
-                  placeholder="Motivo da permissão especial..."
-                  value={currentRecord.justificativa || ''}
-                  onChange={(e) => setCurrentRecord({...currentRecord, justificativa: e.target.value })}
-                  className="w-full px-3 py-2 bg-[#0f172a] border border-[#1e293b] rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div className="flex justify-end gap-3 pt-4 border-t border-[#1e293b]">
-                <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 border border-[#1e293b] text-slate-300 rounded-xl text-sm font-medium hover:bg-[#1e293b]">Cancelar</button>
-                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded-xl text-sm font-medium hover:bg-blue-500 shadow-sm">Salvar Registro</button>
-              </div>
-            </form>
+              ))}
+            </div>
           </div>
         </div>
       )}
     </div>
   );
 };
-
-export default AdminLocais;
